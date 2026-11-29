@@ -59,8 +59,7 @@ def main():
         tray.stop()
 
     def on_show_settings():
-        # Settings window must open in the tkinter thread
-        window._queue.put(("open_settings",))
+        window.open_settings()
 
     def on_fingerprint_now():
         # Trigger manual fingerprinting
@@ -74,7 +73,6 @@ def main():
 
     window = MainWindow(
         on_quit=on_quit,
-        on_show_settings=on_show_settings,
         on_fingerprint_now=on_fingerprint_now,
         on_install_update=on_install_update,
         current_version=__display_version__,
@@ -179,13 +177,9 @@ def main():
     # Tracker thread (daemon, started inside Tracker.start())
     tracker.start()
 
-    # Window thread — tkinter must run in a non-main thread on Windows
-    # when pystray holds the main thread
-    window_thread = threading.Thread(target=window.run, daemon=True)
-    window_thread.start()
-
-    # Wait for window to be ready before showing it
-    window._ready.wait(timeout=5)
+    # The tkinter window is created lazily (in its own thread, since pystray
+    # holds the main thread) the first time it is shown, so a minimised start
+    # never loads tkinter at all.
     if not config.get_start_minimised():
         window.show()
 
@@ -200,7 +194,12 @@ def main():
     # Tray runs in main thread (required by pystray on Windows) — blocks here
     logger.info("Euterpium running — check your system tray")
     update_manager.check_for_updates(manual=False)
-    start_rest_server(tracker)
+    if start_rest_server(tracker) is None and config.get_rest_api_enabled():
+        window.log_status(
+            "REST API could not start (is the port already in use?) — "
+            "the Playnite integration will not work",
+            level="error",
+        )
     tray.run()
 
 

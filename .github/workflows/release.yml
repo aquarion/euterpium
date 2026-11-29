@@ -113,6 +113,10 @@ jobs:
           Compress-Archive -Path "$outDir\EuterpiumExporter.dll", "$outDir\extension.yaml", "$outDir\icon.png" -DestinationPath $pext
           echo "PLUGIN_ZIP=$pext" >> $env:GITHUB_ENV
 
+      - name: Pin Swagger UI assets (SRI hashes from jsDelivr)
+        working-directory: app
+        run: poetry run python tools/pin_swagger_ui.py
+
       - name: Build with PyInstaller
         working-directory: app
         run: poetry run pyinstaller euterpium.spec

@@ -14,6 +14,8 @@ a = Analysis(
     datas=[
         # Bundle the default config and icon as data files
         ('euterpium.ini', '.'),
+        # Pinned Swagger UI version + SRI hashes for the /api/ docs page
+        ('swagger_ui_assets.json', '.'),
         ('../icons/app_icon.png', 'icons'),
         ('../icons/app_listening.png', 'icons'),
     ],
@@ -23,6 +25,9 @@ a = Analysis(
         'tkinter.ttk',
         'tkinter.messagebox',
         'tkinter.filedialog',
+        # Imported lazily (inside functions) so the tray never loads tkinter
+        'ui.main_view',
+        'ui.settings_window',
         # pywinrt WinRT machinery
         'winrt.windows.media.control',
         'winrt.windows.media',
@@ -34,7 +39,16 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        # Nothing in the app imports these; keeping them out trims the bundle.
+        # (unittest/setuptools/pkg_resources are deliberately NOT excluded:
+        # third-party packages sometimes import them lazily.)
+        'pydoc', 'doctest', 'pytest', '_pytest',
+        'matplotlib', 'scipy', 'pandas', 'IPython',
+        'PyQt5', 'PyQt6', 'PySide2', 'PySide6',
+        # Former REST API dependencies (flask-restx and its transitive deps), now unused
+        'flask', 'flask_restx', 'werkzeug', 'jinja2', 'jsonschema',
+    ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
