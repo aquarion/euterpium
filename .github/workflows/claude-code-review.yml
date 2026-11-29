@@ -1,0 +1,17 @@
+name: "[Review] Claude Code"
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+
+permissions: read-all
+
+jobs:
+  review:
+    uses: istic/shared-workflows/.github/workflows/claude-code-review.yml@main
+    secrets: inherit # pragma: allowlist secret
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write # always required, even without use_claude_app
