@@ -600,10 +600,12 @@ def test_http_server_survives_handler_exception_with_500():
         server.server_close()
 
 
-def test_start_server_reports_port_in_use():
+def test_start_server_reports_port_in_use(monkeypatch):
     import socket
 
     import rest_api
+
+    monkeypatch.setattr(rest_api.time, "sleep", lambda s: None)  # skip the retry backoff
 
     with socket.socket() as blocker:
         blocker.bind(("127.0.0.1", 0))
@@ -614,3 +616,119 @@ def test_start_server_reports_port_in_use():
             patch.object(config, "get_rest_api_port", return_value=port),
         ):
             assert rest_api.start_server(_make_tracker()) is None
+
+
+# ── Port ownership ────────────────────────────────────────────────────────────
+
+
+def test_second_server_on_a_taken_port_fails_to_bind():
+    """A second instance must not be able to share the port with a running one."""
+    from rest_api import _make_handler, _Server
+
+    first = _Server(("127.0.0.1", 0), _make_handler(create_app(_make_tracker())))
+    try:
+        port = first.server_address[1]
+        with pytest.raises(OSError):
+            _Server(("127.0.0.1", port), _make_handler(create_app(_make_tracker())))
+    finally:
+        first.server_close()
+
+
+def _bind_with_mock_socket(monkeypatch, platform):
+    """Run the real TCPServer/HTTPServer bind path against a mock socket; return the mock."""
+    import socket
+
+    import rest_api
+
+    monkeypatch.setattr(rest_api.sys, "platform", platform)
+    monkeypatch.setattr(socket, "SO_EXCLUSIVEADDRUSE", -5, raising=False)
+    monkeypatch.setattr(socket, "getfqdn", lambda host="": host)  # no DNS lookup in tests
+    server = object.__new__(rest_api._Server)
+    server.server_address = ("127.0.0.1", 0)
+    server.socket = MagicMock()
+    server.socket.getsockname.return_value = ("127.0.0.1", 4321)
+    rest_api._Server.server_bind(server)
+    return server.socket
+
+
+def test_windows_bind_is_exclusive_and_does_not_set_reuseaddr(monkeypatch):
+    """Windows: SO_EXCLUSIVEADDRUSE only. SO_REUSEADDR would let a second process share the
+    port, and setting both options fails with WSAEINVAL."""
+    import socket
+
+    sock = _bind_with_mock_socket(monkeypatch, "win32")
+    options = [call.args[1] for call in sock.setsockopt.call_args_list]
+    assert options == [-5]  # SO_EXCLUSIVEADDRUSE only
+    assert socket.SO_REUSEADDR not in options
+    sock.bind.assert_called_once()
+
+
+def test_posix_bind_keeps_reuseaddr(monkeypatch):
+    import socket
+
+    sock = _bind_with_mock_socket(monkeypatch, "linux")
+    options = [call.args[1] for call in sock.setsockopt.call_args_list]
+    assert options == [socket.SO_REUSEADDR]
+
+
+# ── Bind retry ────────────────────────────────────────────────────────────────
+
+
+def test_bind_retry_succeeds_after_transient_failures(monkeypatch):
+    import rest_api
+
+    calls, sleeps = [], []
+    sentinel = object()
+
+    def flaky(address, handler):
+        calls.append(address)
+        if len(calls) < 3:
+            raise OSError("address already in use")
+        return sentinel
+
+    monkeypatch.setattr(rest_api, "_Server", flaky)
+    assert rest_api._bind_with_retry(1234, object(), sleep=sleeps.append) is sentinel
+    assert len(calls) == 3
+    assert sleeps == [0.25, 0.5]  # exponential backoff between attempts
+
+
+def test_bind_retry_no_sleep_when_first_attempt_succeeds(monkeypatch):
+    import rest_api
+
+    sleeps = []
+    monkeypatch.setattr(rest_api, "_Server", lambda address, handler: "server")
+    assert rest_api._bind_with_retry(1, object(), sleep=sleeps.append) == "server"
+    assert sleeps == []
+
+
+def test_bind_retry_gives_up_and_raises_last_error(monkeypatch):
+    import rest_api
+
+    sleeps = []
+
+    def always_fails(address, handler):
+        raise OSError("in use")
+
+    monkeypatch.setattr(rest_api, "_Server", always_fails)
+    with pytest.raises(OSError, match="in use"):
+        rest_api._bind_with_retry(1, object(), attempts=4, base_delay=1.0, sleep=sleeps.append)
+    assert sleeps == [1.0, 2.0, 4.0]  # one fewer sleep than attempts
+
+
+def test_start_server_reports_failure_only_after_retries(monkeypatch):
+    import rest_api
+
+    attempts = []
+
+    def always_fails(address, handler):
+        attempts.append(address)
+        raise OSError("in use")
+
+    monkeypatch.setattr(rest_api, "_Server", always_fails)
+    monkeypatch.setattr(rest_api.time, "sleep", lambda s: None)  # don't actually wait
+    with (
+        patch.object(config, "get_rest_api_enabled", return_value=True),
+        patch.object(config, "get_rest_api_port", return_value=43174),
+    ):
+        assert rest_api.start_server(_make_tracker()) is None
+    assert len(attempts) == rest_api.BIND_ATTEMPTS
