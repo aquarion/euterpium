@@ -115,8 +115,8 @@ checked on every read to detect stale entries.
 - Standard library only (`http.server.ThreadingHTTPServer`) — no Flask/flask-restx.
   `RestApp.handle(method, path, headers, body)` is the transport-independent
   core (tests call it directly); `/api/swagger.json` is generated from the same
-  schema table that drives validation, and `/api/` is a small static summary
-  page (no Swagger UI).
+  schema table that drives validation. `/api/` loads Swagger UI in the browser
+  from jsDelivr (pinned version, nothing bundled) with a static summary fallback.
 - Endpoints: `GET /api/status`, `GET /api/now-playing`,
   `POST /api/fingerprint/now`, `POST /api/game/start`, `POST /api/game/stop`.
 - `POST /api/game/start` payload: `{"process": "game.exe", "name": "My Game", "pid": 1234}`.

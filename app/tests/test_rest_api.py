@@ -257,6 +257,7 @@ def test_docs_page_available(client):
     resp = client.get("/api/")
     assert resp.status_code == 200
     assert b"swagger.json" in resp.data
+    assert b"swagger-ui@5.36.0/+esm" in resp.data
 
 
 def test_swagger_json_available(client):

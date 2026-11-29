@@ -2,8 +2,8 @@
 #
 # By default, listens on http://127.0.0.1:43174/api
 # The port is configurable via [rest_api] port in euterpium.ini.
-# A machine-readable description is served at /api/swagger.json and a short
-# human-readable summary at /api/.
+# A machine-readable description is served at /api/swagger.json; /api/ renders
+# it with Swagger UI loaded in the browser from a CDN (static summary fallback).
 #
 # Built on the standard library (http.server) rather than Flask/flask-restx:
 # the API is five tiny endpoints, and the web framework stack cost far more
@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 HOST = "127.0.0.1"
 API_PREFIX = "/api"
 MAX_BODY_BYTES = 64 * 1024
+
+# Swagger UI is loaded by the browser from a CDN (pinned version); nothing is bundled.
+SWAGGER_UI_ESM = "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/+esm"
+SWAGGER_UI_CSS = "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/dist/swagger-ui.css"
 
 # ── Request schemas ───────────────────────────────────────────────────────────
 #
@@ -197,11 +201,19 @@ def _docs_page(auth_required: bool) -> str:
         else ""
     )
     return (
-        "<!doctype html><html><head><meta charset='utf-8'><title>Euterpium API</title></head>"
-        "<body><h1>Euterpium API</h1>"
+        "<!doctype html><html><head><meta charset='utf-8'><title>Euterpium API</title>"
+        f"<link rel='stylesheet' href='{SWAGGER_UI_CSS}'></head>"
+        "<body><div id='swagger-ui'>"
+        "<h1>Euterpium API</h1>"
         "<p>Local REST interface for Euterpium music fingerprinting. "
         f"Machine-readable spec: <a href='{API_PREFIX}/swagger.json'>swagger.json</a>.</p>"
-        f"{auth_note}<table border='1' cellpadding='6'>" + "".join(rows) + "</table></body></html>"
+        f"{auth_note}<table border='1' cellpadding='6'>" + "".join(rows) + "</table></div>"
+        # Swagger UI runs in the user's browser, not in this process. If the CDN
+        # is unreachable the static summary above simply stays on screen.
+        "<script type='module'>"
+        f"import swaggerUi from '{SWAGGER_UI_ESM}';"
+        f"swaggerUi({{url: '{API_PREFIX}/swagger.json', dom_id: '#swagger-ui'}});"
+        "</script></body></html>"
     )
 
 
