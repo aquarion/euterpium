@@ -9,6 +9,8 @@ permissions: read-all
 jobs:
   review:
     uses: istic/shared-workflows/.github/workflows/claude-code-review.yml@main
+    with:
+      use_claude_app: true
     secrets: inherit # pragma: allowlist secret
     permissions:
       contents: read
