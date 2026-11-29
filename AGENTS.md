@@ -116,7 +116,11 @@ checked on every read to detect stale entries.
   `RestApp.handle(method, path, headers, body)` is the transport-independent
   core (tests call it directly); `/api/swagger.json` is generated from the same
   schema table that drives validation. `/api/` loads Swagger UI in the browser
-  from jsDelivr (pinned version, nothing bundled) with a static summary fallback.
+  from jsDelivr at the exact version in `app/swagger_ui_assets.json`, with SRI
+  hashes (classic `dist/` files, not `+esm`, since only those have published
+  hashes). Re-pin with `python tools/pin_swagger_ui.py [version]` (also run by
+  the release workflow). Without valid hashes the page serves no third-party
+  script, only a static summary.
 - Endpoints: `GET /api/status`, `GET /api/now-playing`,
   `POST /api/fingerprint/now`, `POST /api/game/start`, `POST /api/game/stop`.
 - `POST /api/game/start` payload: `{"process": "game.exe", "name": "My Game", "pid": 1234}`.

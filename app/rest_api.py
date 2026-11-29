@@ -3,7 +3,8 @@
 # By default, listens on http://127.0.0.1:43174/api
 # The port is configurable via [rest_api] port in euterpium.ini.
 # A machine-readable description is served at /api/swagger.json; /api/ renders
-# it with Swagger UI loaded in the browser from a CDN (static summary fallback).
+# it with Swagger UI loaded in the browser from a pinned, SRI-checked CDN URL
+# (static summary fallback).
 #
 # Built on the standard library (http.server) rather than Flask/flask-restx:
 # the API is five tiny endpoints, and the web framework stack cost far more
@@ -13,6 +14,7 @@ import hmac
 import html
 import json
 import logging
+import os
 import re
 import threading
 from collections.abc import Mapping
@@ -27,9 +29,12 @@ HOST = "127.0.0.1"
 API_PREFIX = "/api"
 MAX_BODY_BYTES = 64 * 1024
 
-# Swagger UI is loaded by the browser from a CDN (pinned version); nothing is bundled.
-SWAGGER_UI_ESM = "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/+esm"
-SWAGGER_UI_CSS = "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/dist/swagger-ui.css"
+# Swagger UI is loaded by the browser from a CDN at the exact version recorded in
+# swagger_ui_assets.json, with Subresource Integrity hashes (written by
+# tools/pin_swagger_ui.py and bundled at release). Nothing is loaded in this process.
+SWAGGER_ASSETS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "swagger_ui_assets.json"
+)
 
 # ── Request schemas ───────────────────────────────────────────────────────────
 #
@@ -184,6 +189,28 @@ def _swagger_spec(auth_required: bool) -> dict:
     return spec
 
 
+def _load_swagger_assets() -> dict | None:
+    """Return the pinned Swagger UI assets, or None if they are missing or incomplete.
+
+    Without integrity hashes the page never loads third-party script.
+    """
+    try:
+        with open(SWAGGER_ASSETS_PATH, encoding="utf-8") as f:
+            assets = json.load(f)
+        files = assets["files"]
+        if not (
+            re.fullmatch(r"\d+\.\d+\.\d+", assets["version"])
+            and assets["base"].startswith("https://cdn.jsdelivr.net/npm/")
+            and files["swagger-ui.css"].startswith("sha256-")
+            and files["swagger-ui-bundle.js"].startswith("sha256-")
+        ):
+            raise ValueError("unexpected swagger_ui_assets.json contents")
+        return assets
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        logger.warning("Swagger UI assets unavailable (%s) — serving the static docs page", e)
+        return None
+
+
 def _docs_page(auth_required: bool) -> str:
     spec = _swagger_spec(auth_required)
     rows = []
@@ -200,20 +227,31 @@ def _docs_page(auth_required: bool) -> str:
         if auth_required
         else ""
     )
+    assets = _load_swagger_assets()
+    css_tag = script_tag = ""
+    if assets:
+        base, files = assets["base"], assets["files"]
+        css_tag = (
+            f"<link rel='stylesheet' href='{base}swagger-ui.css' "
+            f"integrity='{files['swagger-ui.css']}' crossorigin='anonymous'>"
+        )
+        # Swagger UI runs in the user's browser, not in this process. If the CDN is
+        # unreachable (or the hash does not match) the static summary stays on screen.
+        script_tag = (
+            f"<script src='{base}swagger-ui-bundle.js' "
+            f"integrity='{files['swagger-ui-bundle.js']}' crossorigin='anonymous'></script>"
+            "<script>if (window.SwaggerUIBundle) "
+            f"SwaggerUIBundle({{url: '{API_PREFIX}/swagger.json', dom_id: '#swagger-ui'}});"
+            "</script>"
+        )
     return (
-        "<!doctype html><html><head><meta charset='utf-8'><title>Euterpium API</title>"
-        f"<link rel='stylesheet' href='{SWAGGER_UI_CSS}'></head>"
-        "<body><div id='swagger-ui'>"
+        f"<!doctype html><html><head><meta charset='utf-8'><title>Euterpium API</title>{css_tag}"
+        "</head><body><div id='swagger-ui'>"
         "<h1>Euterpium API</h1>"
         "<p>Local REST interface for Euterpium music fingerprinting. "
         f"Machine-readable spec: <a href='{API_PREFIX}/swagger.json'>swagger.json</a>.</p>"
         f"{auth_note}<table border='1' cellpadding='6'>" + "".join(rows) + "</table></div>"
-        # Swagger UI runs in the user's browser, not in this process. If the CDN
-        # is unreachable the static summary above simply stays on screen.
-        "<script type='module'>"
-        f"import swaggerUi from '{SWAGGER_UI_ESM}';"
-        f"swaggerUi({{url: '{API_PREFIX}/swagger.json', dom_id: '#swagger-ui'}});"
-        "</script></body></html>"
+        f"{script_tag}</body></html>"
     )
 
 

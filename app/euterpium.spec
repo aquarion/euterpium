@@ -14,6 +14,8 @@ a = Analysis(
     datas=[
         # Bundle the default config and icon as data files
         ('euterpium.ini', '.'),
+        # Pinned Swagger UI version + SRI hashes for the /api/ docs page
+        ('swagger_ui_assets.json', '.'),
         ('../icons/app_icon.png', 'icons'),
         ('../icons/app_listening.png', 'icons'),
     ],

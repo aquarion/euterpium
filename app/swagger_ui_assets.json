@@ -1,0 +1,8 @@
+{
+  "version": "5.36.0",
+  "base": "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/dist/",
+  "files": {
+    "swagger-ui.css": "sha256-frn1oSXkvJs/C3GGm2bRo9fFAfly9T1E75HCrmxb2l4=",
+    "swagger-ui-bundle.js": "sha256-sWTFoiU15A2uCMACcWdKZ+Q37BlQmMVfzt+P+sesPIg="
+  }
+}

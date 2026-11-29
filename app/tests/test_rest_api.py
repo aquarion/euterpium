@@ -257,7 +257,8 @@ def test_docs_page_available(client):
     resp = client.get("/api/")
     assert resp.status_code == 200
     assert b"swagger.json" in resp.data
-    assert b"swagger-ui@5.36.0/+esm" in resp.data
+    assert b"swagger-ui-bundle.js" in resp.data
+    assert b"integrity='sha256-" in resp.data
 
 
 def test_swagger_json_available(client):
@@ -385,3 +386,53 @@ def test_http_server_round_trip():
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ── Swagger UI pinning / SRI ──────────────────────────────────────────────────
+
+
+def test_docs_page_pins_exact_version_with_sri_for_every_asset(client):
+    import re
+
+    page = client.get("/api/").data.decode()
+    srcs = re.findall(r"(?:href|src)='(https://[^']+)'", page)
+    assert srcs, "expected CDN assets on the docs page"
+    for url in srcs:
+        assert re.search(r"swagger-ui@\d+\.\d+\.\d+/", url), url  # exact version
+    # every external tag carries an integrity hash and crossorigin
+    assert page.count("integrity='sha256-") == len(srcs)
+    assert page.count("crossorigin='anonymous'") == len(srcs)
+
+
+def test_docs_page_has_no_third_party_script_without_assets(client, monkeypatch, tmp_path):
+    import rest_api
+
+    monkeypatch.setattr(rest_api, "SWAGGER_ASSETS_PATH", str(tmp_path / "missing.json"))
+    page = client.get("/api/").data.decode()
+    assert "https://" not in page
+    assert "<script" not in page
+
+
+def test_docs_page_rejects_assets_without_hashes(client, monkeypatch, tmp_path):
+    import rest_api
+
+    bad = tmp_path / "assets.json"
+    bad.write_text(
+        _json.dumps(
+            {
+                "version": "5.36.0",
+                "base": "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/dist/",
+                "files": {},
+            }
+        )
+    )
+    monkeypatch.setattr(rest_api, "SWAGGER_ASSETS_PATH", str(bad))
+    assert "<script" not in client.get("/api/").data.decode()
+
+
+def test_bundled_assets_file_is_complete():
+    import rest_api
+
+    assets = rest_api._load_swagger_assets()
+    assert assets is not None
+    assert set(assets["files"]) == {"swagger-ui.css", "swagger-ui-bundle.js"}
