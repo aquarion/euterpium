@@ -600,10 +600,12 @@ def test_http_server_survives_handler_exception_with_500():
         server.server_close()
 
 
-def test_start_server_reports_port_in_use():
+def test_start_server_reports_port_in_use(monkeypatch):
     import socket
 
     import rest_api
+
+    monkeypatch.setattr(rest_api.time, "sleep", lambda s: None)  # skip the retry backoff
 
     with socket.socket() as blocker:
         blocker.bind(("127.0.0.1", 0))
@@ -667,3 +669,66 @@ def test_posix_bind_keeps_reuseaddr(monkeypatch):
     sock = _bind_with_mock_socket(monkeypatch, "linux")
     options = [call.args[1] for call in sock.setsockopt.call_args_list]
     assert options == [socket.SO_REUSEADDR]
+
+
+# ── Bind retry ────────────────────────────────────────────────────────────────
+
+
+def test_bind_retry_succeeds_after_transient_failures(monkeypatch):
+    import rest_api
+
+    calls, sleeps = [], []
+    sentinel = object()
+
+    def flaky(address, handler):
+        calls.append(address)
+        if len(calls) < 3:
+            raise OSError("address already in use")
+        return sentinel
+
+    monkeypatch.setattr(rest_api, "_Server", flaky)
+    assert rest_api._bind_with_retry(1234, object(), sleep=sleeps.append) is sentinel
+    assert len(calls) == 3
+    assert sleeps == [0.25, 0.5]  # exponential backoff between attempts
+
+
+def test_bind_retry_no_sleep_when_first_attempt_succeeds(monkeypatch):
+    import rest_api
+
+    sleeps = []
+    monkeypatch.setattr(rest_api, "_Server", lambda address, handler: "server")
+    assert rest_api._bind_with_retry(1, object(), sleep=sleeps.append) == "server"
+    assert sleeps == []
+
+
+def test_bind_retry_gives_up_and_raises_last_error(monkeypatch):
+    import rest_api
+
+    sleeps = []
+
+    def always_fails(address, handler):
+        raise OSError("in use")
+
+    monkeypatch.setattr(rest_api, "_Server", always_fails)
+    with pytest.raises(OSError, match="in use"):
+        rest_api._bind_with_retry(1, object(), attempts=4, base_delay=1.0, sleep=sleeps.append)
+    assert sleeps == [1.0, 2.0, 4.0]  # one fewer sleep than attempts
+
+
+def test_start_server_reports_failure_only_after_retries(monkeypatch):
+    import rest_api
+
+    attempts = []
+
+    def always_fails(address, handler):
+        attempts.append(address)
+        raise OSError("in use")
+
+    monkeypatch.setattr(rest_api, "_Server", always_fails)
+    monkeypatch.setattr(rest_api.time, "sleep", lambda s: None)  # don't actually wait
+    with (
+        patch.object(config, "get_rest_api_enabled", return_value=True),
+        patch.object(config, "get_rest_api_port", return_value=43174),
+    ):
+        assert rest_api.start_server(_make_tracker()) is None
+    assert len(attempts) == rest_api.BIND_ATTEMPTS

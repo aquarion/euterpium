@@ -19,6 +19,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -31,6 +32,9 @@ HOST = "127.0.0.1"
 API_PREFIX = "/api"
 MAX_BODY_BYTES = 64 * 1024
 REQUEST_TIMEOUT_SECONDS = 10
+# Bind retries: 5 attempts, waiting 0.25, 0.5, 1, 2 s between them (3.75 s worst case)
+BIND_ATTEMPTS = 5
+BIND_RETRY_BASE_DELAY = 0.25
 
 # Swagger UI is loaded by the browser from a CDN at the exact version recorded in
 # swagger_ui_assets.json, with Subresource Integrity hashes (written by
@@ -441,6 +445,40 @@ def _serve(server: ThreadingHTTPServer) -> None:
         server.server_close()
 
 
+def _bind_with_retry(
+    port: int,
+    handler,
+    attempts: int = BIND_ATTEMPTS,
+    base_delay: float = BIND_RETRY_BASE_DELAY,
+    sleep=None,
+) -> "_Server":
+    """Bind the server, retrying briefly with exponential backoff.
+
+    An exclusive bind (Windows) can be refused for a short while after a quick
+    restart, while the previous instance's connections are still closing. Retrying
+    covers that; a port genuinely held by another process still fails, after about
+    `base_delay * (2 ** (attempts - 1) - 1)` seconds in total. Raises the last OSError.
+    """
+    sleep = sleep or time.sleep  # resolved at call time so tests can patch time.sleep
+    for attempt in range(1, attempts + 1):
+        try:
+            return _Server((HOST, port), handler)
+        except OSError as e:
+            if attempt == attempts:
+                raise
+            delay = base_delay * 2 ** (attempt - 1)
+            logger.warning(
+                "REST API could not bind port %d (%s); retrying in %.2fs (%d/%d)",
+                port,
+                e,
+                delay,
+                attempt,
+                attempts - 1,
+            )
+            sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def start_server(tracker) -> threading.Thread | None:
     """Start the REST API server in a background daemon thread.
 
@@ -453,7 +491,7 @@ def start_server(tracker) -> threading.Thread | None:
     port = config.get_rest_api_port()
     try:
         # Bind here, not in the thread, so a port clash is reported to the caller.
-        server = _Server((HOST, port), _make_handler(create_app(tracker)))
+        server = _bind_with_retry(port, _make_handler(create_app(tracker)))
     except OSError as e:
         logger.error("REST API failed to start on port %d: %s", port, e)
         return None
