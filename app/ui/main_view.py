@@ -6,6 +6,7 @@
 # (ui/window.py) and runs in a dedicated UI thread that exits when the window
 # is closed, releasing all widgets.
 
+import gc
 import logging
 import os
 import queue
@@ -81,6 +82,23 @@ class MainView:
         if not self._closed:
             self._poll()
         self._root.mainloop()
+        self._release()
+
+    def _teardown(self):
+        """Destroy the UI. Settings is disposed first so Tcl drops its references to us."""
+        self._closed = True
+        self._settings_window.dispose()
+        self._root.destroy()
+
+    def _release(self):
+        """Drop every reference to Tk objects and collect them here, in the thread that
+        created the interpreter (freeing a Tcl interpreter from another thread aborts)."""
+        self._settings_window = None
+        self._root = None
+        for name, value in vars(self).copy().items():
+            if hasattr(value, "winfo_exists"):  # any tkinter widget
+                setattr(self, name, None)
+        gc.collect()
 
     def _poll(self):
         """Apply queued commands and render state changes on every tkinter tick."""
@@ -97,6 +115,8 @@ class MainView:
         self._root.after(100, self._poll)
 
     def _handle_command(self, command: str):
+        if self._closed:
+            return
         if command == "show":
             self._show()
         elif command == "hide":
@@ -108,8 +128,7 @@ class MainView:
         """Tear the UI down once neither the main window nor Settings is open."""
         if self._visible or self._settings_window.is_open():
             return False
-        self._closed = True
-        self._root.destroy()
+        self._teardown()
         return True
 
     # ── Rendering ──────────────────────────────────────────────────────────
@@ -508,6 +527,5 @@ class MainView:
             self.on_fingerprint_now()
 
     def _do_quit(self):
-        self._closed = True
-        self._root.destroy()
+        self._teardown()
         self.on_quit()

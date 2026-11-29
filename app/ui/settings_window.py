@@ -55,6 +55,24 @@ class SettingsWindow:
         self._parent = parent
         self._on_saved = on_saved
         self._win: tk.Toplevel | None = None
+        self._traces: list = []
+
+    def dispose(self):
+        """Break every reference that keeps this dialog (and the Tk root) alive.
+
+        Variable traces live in the Tcl interpreter's command table, which the cyclic
+        GC cannot see, so they must be removed explicitly before the root is destroyed
+        or the whole interpreter outlives its window. Call from the UI thread.
+        """
+        for var, trace_id in self._traces:
+            try:
+                var.trace_remove("write", trace_id)
+            except Exception:  # noqa: BLE001 — best effort during teardown
+                pass
+        self._traces = []
+        self._win = None
+        self._parent = None
+        self._on_saved = None
 
     def is_open(self) -> bool:
         return bool(self._win and self._win.winfo_exists())
@@ -302,8 +320,12 @@ class SettingsWindow:
         self._detail_key_entry = _styled_entry(detail_col, self._detail_key_var, show="•", width=30)
         self._detail_key_entry.pack(anchor="w")
 
-        self._detail_url_var.trace_add("write", self._sync_detail_to_profile)
-        self._detail_key_var.trace_add("write", self._sync_detail_to_profile)
+        # Remember the trace ids: Tcl holds a strong reference to each callback (and so
+        # to this object and the Tk root) until it is removed — see dispose().
+        self._traces = [
+            (var, var.trace_add("write", self._sync_detail_to_profile))
+            for var in (self._detail_url_var, self._detail_key_var)
+        ]
 
         self._active_label = _styled_label(detail_col, "", dim=True)
         self._active_label.pack(anchor="w", pady=(6, 0))
