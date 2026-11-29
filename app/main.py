@@ -194,7 +194,12 @@ def main():
     # Tray runs in main thread (required by pystray on Windows) — blocks here
     logger.info("Euterpium running — check your system tray")
     update_manager.check_for_updates(manual=False)
-    start_rest_server(tracker)
+    if start_rest_server(tracker) is None and config.get_rest_api_enabled():
+        window.log_status(
+            "REST API could not start (is the port already in use?) — "
+            "the Playnite integration will not work",
+            level="error",
+        )
     tray.run()
 
 

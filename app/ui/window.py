@@ -61,22 +61,25 @@ class WindowState:
     def apply(self, msg: tuple):
         """Apply a message of the kind MainWindow's public methods post."""
         kind = msg[0]
-        if kind == "track":
-            self._set_track(msg[1], msg[2])
-        elif kind == "status":
-            self._log(msg[1], msg[2])
-        elif kind == "delivery":
-            self.delivery_text, self.delivery_level = msg[1], msg[2]
-        elif kind == "update_state":
-            self.update_info = msg[1]
-        elif kind == "metrics":
-            self.metrics = msg[1]
-        elif kind == "game_stopped":
-            self.metrics = None
-            self.gated = False
-        elif kind == "streaming_gate":
-            self.gated = msg[1]
-        self.version += 1
+        try:
+            if kind == "track":
+                self._set_track(msg[1], msg[2])
+            elif kind == "status":
+                self._log(msg[1], msg[2])
+            elif kind == "delivery":
+                self.delivery_text, self.delivery_level = msg[1], msg[2]
+            elif kind == "update_state":
+                self.update_info = msg[1]
+            elif kind == "metrics":
+                self.metrics = msg[1]
+            elif kind == "game_stopped":
+                self.metrics = None
+                self.gated = False
+            elif kind == "streaming_gate":
+                self.gated = msg[1]
+        finally:
+            # Bump even if a handler raised part-way, so the view repaints what did change.
+            self.version += 1
 
     def settings_saved(self, configured: bool):
         if configured:
@@ -116,10 +119,10 @@ class WindowState:
         self.title, self.artist, self.album = title, artist, album
         self.source = "  ·  ".join(source_parts)
 
-        if title != "Unrecognised track":
-            entry = f"{artist} — {title}" if artist else title
+        if source == "game_only":
+            entry = f"{game['display_name']} — unrecognised" if game else "Unrecognised track"
         else:
-            entry = f"{game['display_name']} — unrecognised"
+            entry = f"{artist} — {title}" if artist else title
         self.add_history(entry, "game" if game else "track")
 
 
@@ -198,10 +201,16 @@ class MainWindow:
                 return
             if not start:
                 return
-            self._ui_thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._run_ui, args=(name,), daemon=True, name="main-window"
             )
-            self._ui_thread.start()
+            try:
+                thread.start()
+            except RuntimeError:
+                # Leave _ui_thread unset so a later request can try again.
+                logger.exception("Could not start the main window thread")
+                return
+            self._ui_thread = thread
 
     def _run_ui(self, first_command: str):
         """UI thread body: build the view, block until it closes, then clean up."""
@@ -220,6 +229,7 @@ class MainWindow:
             ).run(first_command)
         except Exception:
             logger.exception("Main window UI failed")
+            self.log_status("The window could not be opened — see the log for details", "error")
         finally:
             leftover = []
             with self._lock:
@@ -232,4 +242,7 @@ class MainWindow:
             # A show/settings request that raced with teardown must not be lost.
             for name in leftover:
                 if name in ("show", "open_settings"):
-                    self._command(name)
+                    try:
+                        self._command(name)
+                    except Exception:
+                        logger.exception("Could not re-issue %r after the window closed", name)

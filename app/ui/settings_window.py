@@ -13,7 +13,7 @@ from version import APP_DISPLAY_NAME
 
 logger = logging.getLogger(__name__)
 
-# Colour palette (matches window.py)
+# Colour palette (matches ui/main_view.py)
 BG = "#1e1e2e"
 BG_CARD = "#2a2a3e"
 BG_INPUT = "#313145"
@@ -67,8 +67,8 @@ class SettingsWindow:
         for var, trace_id in self._traces:
             try:
                 var.trace_remove("write", trace_id)
-            except Exception:  # noqa: BLE001 — best effort during teardown
-                pass
+            except Exception:  # best effort during teardown, but a leak should be diagnosable
+                logger.debug("trace_remove failed during dispose", exc_info=True)
         self._traces = []
         self._win = None
         self._parent = None

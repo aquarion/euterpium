@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 HOST = "127.0.0.1"
 API_PREFIX = "/api"
 MAX_BODY_BYTES = 64 * 1024
+REQUEST_TIMEOUT_SECONDS = 10
 
 # Swagger UI is loaded by the browser from a CDN at the exact version recorded in
 # swagger_ui_assets.json, with Subresource Integrity hashes (written by
@@ -42,6 +43,12 @@ SWAGGER_ASSETS_PATH = os.path.join(
 # principle"). `required` only enforces key presence, so string fields that
 # must be non-empty also carry `pattern=r"\S+"` (at least one non-whitespace
 # character). The same table drives validation and the swagger.json output.
+
+# Reachable without a token so users can discover how to authenticate (exact paths only).
+_PUBLIC_PATHS = frozenset({API_PREFIX, API_PREFIX + "/", f"{API_PREFIX}/swagger.json"})
+
+# Types validate_payload understands; a schema using any other type would be skipped silently.
+SUPPORTED_TYPES = frozenset({"string", "integer"})
 
 GAME_START_SCHEMA: dict[str, dict] = {
     "process": {
@@ -61,6 +68,7 @@ GAME_START_SCHEMA: dict[str, dict] = {
     "pid": {
         "type": "integer",
         "required": False,
+        "nullable": True,  # the Playnite plugin sends "pid": null when it can't resolve one
         "description": "Process ID for stale-entry detection (optional)",
         "example": 1234,
     },
@@ -78,6 +86,8 @@ def validate_payload(payload, schema: Mapping[str, Mapping]) -> list[str]:
                 errors.append(f"'{field}' is a required property")
             continue
         value = payload[field]
+        if value is None and spec.get("nullable"):
+            continue
         kind = spec["type"]
         if kind == "string":
             if not isinstance(value, str):
@@ -101,6 +111,14 @@ def _build_now_playing_payload(tracker) -> dict | None:
     if game:
         payload["game"] = game
     return payload
+
+
+def _swagger_property(spec: Mapping) -> dict:
+    """The public (documented) subset of a schema field; Swagger 2.0 spells nullable x-nullable."""
+    prop = {k: v for k, v in spec.items() if k in ("type", "pattern", "description", "example")}
+    if spec.get("nullable"):
+        prop["x-nullable"] = True
+    return prop
 
 
 def _swagger_spec(auth_required: bool) -> dict:
@@ -151,12 +169,7 @@ def _swagger_spec(auth_required: bool) -> dict:
                                     k for k, v in GAME_START_SCHEMA.items() if v["required"]
                                 ],
                                 "properties": {
-                                    k: {
-                                        key: val
-                                        for key, val in v.items()
-                                        if key in ("type", "pattern", "description", "example")
-                                    }
-                                    for k, v in GAME_START_SCHEMA.items()
+                                    k: _swagger_property(v) for k, v in GAME_START_SCHEMA.items()
                                 },
                             },
                         }
@@ -189,6 +202,9 @@ def _swagger_spec(auth_required: bool) -> dict:
     return spec
 
 
+_SRI_RE = re.compile(r"sha256-[A-Za-z0-9+/]{43}=")
+
+
 def _load_swagger_assets() -> dict | None:
     """Return the pinned Swagger UI assets, or None if they are missing or incomplete.
 
@@ -200,9 +216,9 @@ def _load_swagger_assets() -> dict | None:
         files = assets["files"]
         if not (
             re.fullmatch(r"\d+\.\d+\.\d+", assets["version"])
-            and assets["base"].startswith("https://cdn.jsdelivr.net/npm/")
-            and files["swagger-ui.css"].startswith("sha256-")
-            and files["swagger-ui-bundle.js"].startswith("sha256-")
+            and assets["base"]
+            == f"https://cdn.jsdelivr.net/npm/swagger-ui@{assets['version']}/dist/"
+            and all(_SRI_RE.fullmatch(files[n]) for n in ("swagger-ui.css", "swagger-ui-bundle.js"))
         ):
             raise ValueError("unexpected swagger_ui_assets.json contents")
         return assets
@@ -230,7 +246,8 @@ def _docs_page(auth_required: bool) -> str:
     assets = _load_swagger_assets()
     css_tag = script_tag = ""
     if assets:
-        base, files = assets["base"], assets["files"]
+        base = html.escape(assets["base"], quote=True)
+        files = {k: html.escape(v, quote=True) for k, v in assets["files"].items()}
         css_tag = (
             f"<link rel='stylesheet' href='{base}swagger-ui.css' "
             f"integrity='{files['swagger-ui.css']}' crossorigin='anonymous'>"
@@ -262,10 +279,9 @@ class RestApp:
         self.tracker = tracker
         self.api_key = config.get_rest_api_key()
 
-    # Paths reachable without a token so users can discover how to authenticate.
     @staticmethod
     def _is_public(path: str) -> bool:
-        return path in (API_PREFIX, API_PREFIX + "/") or path.startswith((API_PREFIX + "/swagger",))
+        return path in _PUBLIC_PATHS
 
     def _authorised(self, path: str, headers: Mapping[str, str]) -> bool:
         if not self.api_key or self._is_public(path):
@@ -322,7 +338,7 @@ class RestApp:
     def _game_start(self, body: bytes):
         try:
             data = json.loads(body or b"null")
-        except ValueError:
+        except (ValueError, RecursionError):  # bad JSON/UTF-8, or absurdly nested JSON
             return self._json(
                 400, {"message": "Input payload validation failed", "errors": ["invalid JSON"]}
             )
@@ -352,19 +368,39 @@ def create_app(tracker) -> RestApp:
 def _make_handler(app: RestApp):
     class Handler(BaseHTTPRequestHandler):
         server_version = "Euterpium"
+        timeout = REQUEST_TIMEOUT_SECONDS  # a stalled client must not pin a thread forever
+
+        def _read_request(self) -> tuple[int, str, bytes]:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length < 0:
+                    raise ValueError("negative Content-Length")
+            except ValueError:
+                return RestApp._json(400, {"message": "Invalid Content-Length"})
+            if length > MAX_BODY_BYTES:
+                return RestApp._json(413, {"message": "Payload too large"})
+            try:
+                data = self.rfile.read(length) if length > 0 else b""
+            except TimeoutError:
+                return RestApp._json(408, {"message": "Request timed out"})
+            if len(data) < length:
+                return RestApp._json(400, {"message": "Request body truncated"})
+            return app.handle(self.command, self.path, self.headers, data)
 
         def _dispatch(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY_BYTES:
-                status, ctype, body = RestApp._json(413, {"message": "Payload too large"})
-            else:
-                data = self.rfile.read(length) if length > 0 else b""
-                status, ctype, body = app.handle(self.command, self.path, self.headers, data)
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                status, ctype, body = self._read_request()
+            except Exception:
+                logger.exception("REST API: %s %s failed", self.command, self.path)
+                status, ctype, body = RestApp._json(500, {"message": "Internal error"})
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                logger.debug("REST API: client went away before the response was sent")
 
         do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _dispatch
 
@@ -378,31 +414,32 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def _run_server(app: RestApp, port: int) -> None:
+def _serve(server: ThreadingHTTPServer) -> None:
     try:
-        server = _Server((HOST, port), _make_handler(app))
-    except OSError as e:
-        logger.error("REST API failed to start on port %d: %s", port, e)
-        return
-    server.serve_forever()
+        server.serve_forever()
+    except Exception:
+        logger.exception("REST API server stopped unexpectedly")
+    finally:
+        server.server_close()
 
 
 def start_server(tracker) -> threading.Thread | None:
     """Start the REST API server in a background daemon thread.
 
-    Reads enabled/port from config at call time. Returns None if disabled.
+    Reads enabled/port from config at call time. Returns None if it is disabled or
+    could not bind its port (the failure is logged), so callers can tell the user.
     """
     if not config.get_rest_api_enabled():
         logger.info("REST API is disabled in config — not starting")
         return None
     port = config.get_rest_api_port()
-    app = create_app(tracker)
-    t = threading.Thread(
-        target=_run_server,
-        args=(app, port),
-        daemon=True,
-        name="rest-api",
-    )
+    try:
+        # Bind here, not in the thread, so a port clash is reported to the caller.
+        server = _Server((HOST, port), _make_handler(create_app(tracker)))
+    except OSError as e:
+        logger.error("REST API failed to start on port %d: %s", port, e)
+        return None
+    t = threading.Thread(target=_serve, args=(server,), daemon=True, name="rest-api")
     t.start()
-    logger.info("REST API starting on http://%s:%d/api/", HOST, port)
+    logger.info("REST API listening on http://%s:%d/api/", HOST, port)
     return t

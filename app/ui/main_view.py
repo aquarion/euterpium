@@ -64,6 +64,9 @@ class MainView:
         self._root: tk.Tk | None = None
         self._visible = False
         self._closed = False
+        self._poll_failures = 0
+        self._last_metrics: CheckResult | None = None
+        self._settings_window: SettingsWindow | None = None
         # What has been rendered so far (so _sync only touches what changed)
         self._rendered_version = -1
         self._rendered_history = 0
@@ -73,22 +76,53 @@ class MainView:
     # ── Main loop (runs in the UI thread) ──────────────────────────────────
 
     def run(self, first_command: str):
-        self._root = tk.Tk()
-        self._root.withdraw()  # hidden until a "show" command arrives
-        self._build_ui()
-        self._settings_window = SettingsWindow(self._root, on_saved=self._on_settings_saved)
-        self._root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self._handle_command(first_command)
-        if not self._closed:
-            self._poll()
-        self._root.mainloop()
-        self._release()
+        try:
+            self._root = tk.Tk()
+            # Tk swallows exceptions in callbacks and prints to stderr (None in a windowed
+            # build); route them to the log instead.
+            self._root.report_callback_exception = self._log_callback_exception
+            self._root.withdraw()  # hidden until a "show" command arrives
+            self._build_ui()
+            self._settings_window = SettingsWindow(self._root, on_saved=self._on_settings_saved)
+            self._root.protocol("WM_DELETE_WINDOW", self._on_close)
+            self._handle_command(first_command)
+            if not self._closed:
+                self._poll()
+            self._root.mainloop()
+        finally:
+            self._destroy_root_quietly()
+            self._release()
+
+    @staticmethod
+    def _log_callback_exception(exc, val, tb):
+        logger.error("Tk callback failed", exc_info=(exc, val, tb))
+
+    def _destroy_root_quietly(self):
+        """Best-effort cleanup if startup or the main loop failed part-way."""
+        root = self._root
+        if root is None:
+            return
+        try:
+            if root.winfo_exists():
+                root.destroy()
+        except Exception:  # already destroyed (TclError) — nothing left to do
+            logger.debug("Tk root already gone during cleanup", exc_info=True)
 
     def _teardown(self):
         """Destroy the UI. Settings is disposed first so Tcl drops its references to us."""
+        if self._closed:
+            return
         self._closed = True
-        self._settings_window.dispose()
-        self._root.destroy()
+        try:
+            self._settings_window.dispose()
+            self._root.destroy()
+        except Exception:
+            # Never leave mainloop running with a half-torn-down UI nobody can reopen.
+            logger.exception("Tk teardown failed")
+            try:
+                self._root.quit()
+            except Exception:
+                logger.debug("Tk quit failed", exc_info=True)
 
     def _release(self):
         """Drop every reference to Tk objects and collect them here, in the thread that
@@ -103,16 +137,24 @@ class MainView:
     def _poll(self):
         """Apply queued commands and render state changes on every tkinter tick."""
         try:
-            while True:
-                self._handle_command(self._commands.get_nowait())
-        except queue.Empty:
-            pass
-        if self._closed:
-            return
-        self._sync()
-        if self._close_if_idle():
-            return
-        self._root.after(100, self._poll)
+            try:
+                while True:
+                    self._handle_command(self._commands.get_nowait())
+            except queue.Empty:
+                pass
+            if self._closed:
+                return
+            self._sync()
+            if self._close_if_idle():
+                return
+            self._poll_failures = 0
+        except Exception:
+            # Keep ticking: a render error must not freeze the window permanently.
+            self._poll_failures += 1
+            log = logger.exception if self._poll_failures <= 3 else logger.debug
+            log("Main window update failed (%d in a row)", self._poll_failures)
+        if not self._closed:
+            self._root.after(100, self._poll)
 
     def _handle_command(self, command: str):
         if self._closed:
@@ -216,7 +258,7 @@ class MainView:
                 icon_img = tk.PhotoImage(file=icon_path)
                 root.iconphoto(True, icon_img)
             except Exception:
-                pass
+                logger.debug("Could not load the window icon", exc_info=True)
         root.resizable(True, True)
         root.minsize(400, 360)
 

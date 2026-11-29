@@ -46,7 +46,7 @@ a = Analysis(
         'pydoc', 'doctest', 'pytest', '_pytest',
         'matplotlib', 'scipy', 'pandas', 'IPython',
         'PyQt5', 'PyQt6', 'PySide2', 'PySide6',
-        # The REST API no longer uses a web framework
+        # Former REST API dependencies (flask-restx and its transitive deps), now unused
         'flask', 'flask_restx', 'werkzeug', 'jinja2', 'jsonschema',
     ],
     win_no_prefer_redirects=False,

@@ -436,3 +436,181 @@ def test_bundled_assets_file_is_complete():
     assets = rest_api._load_swagger_assets()
     assert assets is not None
     assert set(assets["files"]) == {"swagger-ui.css", "swagger-ui-bundle.js"}
+
+
+# ── Hardening ─────────────────────────────────────────────────────────────────
+
+
+def test_auth_public_paths_are_exact(authed_client):
+    client, _ = authed_client
+    assert client.get("/api/swagger.json").status_code == 200
+    assert client.get("/api/swagger-internal").status_code == 401
+    assert client.get("/api/swaggerx/anything").status_code == 401
+
+
+def test_schema_only_uses_supported_types():
+    import rest_api
+
+    used = {spec["type"] for spec in rest_api.GAME_START_SCHEMA.values()}
+    assert used <= rest_api.SUPPORTED_TYPES
+
+
+def _raw_request(port, request: bytes) -> bytes:
+    import socket
+
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(request)
+        s.shutdown(socket.SHUT_WR)
+        chunks = []
+        while chunk := s.recv(4096):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def test_http_server_rejects_bad_content_length_and_oversize():
+    from rest_api import _make_handler, _Server
+
+    server = _Server(("127.0.0.1", 0), _make_handler(create_app(_make_tracker())))
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for header, expected in (
+            (b"Content-Length: abc", b" 400 "),
+            (b"Content-Length: -5", b" 400 "),
+            (b"Content-Length: 999999999", b" 413 "),
+        ):
+            resp = _raw_request(
+                port, b"POST /api/game/stop HTTP/1.1\r\nHost: x\r\n" + header + b"\r\n\r\n"
+            )
+            assert expected in resp.split(b"\r\n", 1)[0] + b" ", (header, resp[:60])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_game_start_accepts_null_pid(client):
+    """The Playnite plugin sends "pid": null when it cannot resolve a process id."""
+    resp = client.post("/api/game/start", json={"process": "g.exe", "name": "G", "pid": None})
+    assert resp.status_code == 200
+    assert game_detector.get_running_game()["process"] == "g.exe"
+
+
+def test_game_start_null_required_field_is_rejected(client):
+    assert client.post("/api/game/start", json={"process": None, "name": "G"}).status_code == 400
+    assert (
+        client.post("/api/game/start", json={"process": "g.exe", "name": None}).status_code == 400
+    )
+
+
+def test_game_start_deeply_nested_json_returns_400(client):
+    assert client.post("/api/game/start", data=b"[" * 60000).status_code == 400
+
+
+def test_swagger_documents_nullable_pid_and_required_fields(client):
+    schema = client.get("/api/swagger.json").get_json()["paths"]["/game/start"]["post"][
+        "parameters"
+    ][0]["schema"]
+    assert sorted(schema["required"]) == ["name", "process"]
+    assert schema["properties"]["pid"]["x-nullable"] is True
+    assert schema["properties"]["process"]["pattern"] == r"\S+"
+
+
+@pytest.mark.parametrize(
+    "assets",
+    [
+        {"version": "latest", "base": "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/dist/"},
+        {"version": "5.36.0", "base": "https://evil.example/npm/swagger-ui@5.36.0/dist/"},
+        {"version": "5.36.0", "base": "https://cdn.jsdelivr.net/npm/x' onload='y/"},
+    ],
+)
+def test_docs_page_rejects_untrusted_asset_records(client, monkeypatch, tmp_path, assets):
+    import rest_api
+
+    good = "sha256-" + "A" * 43 + "="
+    record = {**assets, "files": {"swagger-ui.css": good, "swagger-ui-bundle.js": good}}
+    path = tmp_path / "assets.json"
+    path.write_text(_json.dumps(record))
+    monkeypatch.setattr(rest_api, "SWAGGER_ASSETS_PATH", str(path))
+    page = client.get("/api/").data.decode()
+    assert "<script" not in page and "https://" not in page
+
+
+@pytest.mark.parametrize(
+    "bad_hash", ["sha256-short=", "md5-" + "A" * 43 + "=", "sha256-" + "A" * 43]
+)
+def test_docs_page_rejects_malformed_sri_hash(client, monkeypatch, tmp_path, bad_hash):
+    import rest_api
+
+    record = {
+        "version": "5.36.0",
+        "base": "https://cdn.jsdelivr.net/npm/swagger-ui@5.36.0/dist/",
+        "files": {"swagger-ui.css": bad_hash, "swagger-ui-bundle.js": bad_hash},
+    }
+    path = tmp_path / "assets.json"
+    path.write_text(_json.dumps(record))
+    monkeypatch.setattr(rest_api, "SWAGGER_ASSETS_PATH", str(path))
+    assert "<script" not in client.get("/api/").data.decode()
+
+
+def test_http_auth_header_is_case_insensitive_over_real_transport(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    from rest_api import _make_handler, _Server
+
+    monkeypatch.setattr(config, "get_rest_api_key", lambda: _TEST_KEY)
+    server = _Server(("127.0.0.1", 0), _make_handler(create_app(_make_tracker())))
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{port}/api/status"
+    try:
+        ok = urllib.request.Request(url, headers={"authorization": f"Bearer {_TEST_KEY}"})
+        with urllib.request.urlopen(ok) as r:
+            assert r.status == 200
+        for header in (f"Basic {_TEST_KEY}", f"bearer {_TEST_KEY}", f"Bearer {_TEST_KEY}x"):
+            bad = urllib.request.Request(url, headers={"Authorization": header})
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(bad)
+            assert exc.value.code == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_http_server_survives_handler_exception_with_500():
+    import urllib.error
+    import urllib.request
+
+    from rest_api import _make_handler, _Server
+
+    tracker = _make_tracker()
+    tracker.force_fingerprint.side_effect = RuntimeError("boom")
+    server = _Server(("127.0.0.1", 0), _make_handler(create_app(tracker)))
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/fingerprint/now", method="POST")
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req)
+        assert exc.value.code == 500
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status") as r:
+            assert r.status == 200  # server still answering
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_start_server_reports_port_in_use():
+    import socket
+
+    import rest_api
+
+    with socket.socket() as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen()
+        port = blocker.getsockname()[1]
+        with (
+            patch.object(config, "get_rest_api_enabled", return_value=True),
+            patch.object(config, "get_rest_api_port", return_value=port),
+        ):
+            assert rest_api.start_server(_make_tracker()) is None

@@ -50,12 +50,19 @@ def fetch_listing(version: str) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 1:
-        version = argv[1]
-    else:
-        version = json.loads(ASSETS_PATH.read_text(encoding="utf-8"))["version"]
-    assets = build_assets(version, fetch_listing(version))
-    ASSETS_PATH.write_text(json.dumps(assets, indent=2) + "\n", encoding="utf-8")
+    try:
+        version = (
+            argv[1] if len(argv) > 1 else json.loads(ASSETS_PATH.read_text("utf-8"))["version"]
+        )
+    except (OSError, ValueError, KeyError) as e:
+        print(f"No version given and {ASSETS_PATH.name} is unreadable: {e!r}", file=sys.stderr)
+        return 1
+    try:
+        assets = build_assets(version, fetch_listing(version))
+        ASSETS_PATH.write_text(json.dumps(assets, indent=2) + "\n", encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError) as e:  # network, bad JSON, bad shape
+        print(f"Could not pin swagger-ui {version}: {e!r}", file=sys.stderr)
+        return 1
     print(f"Pinned swagger-ui {version} -> {ASSETS_PATH.name}")
     return 0
 
