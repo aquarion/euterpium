@@ -64,6 +64,7 @@ class MainView:
         self._root: tk.Tk | None = None
         self._visible = False
         self._closed = False
+        self._destroyed = False  # set once the Tk root has been destroyed
         self._poll_failures = 0
         self._last_metrics: CheckResult | None = None
         self._settings_window: SettingsWindow | None = None
@@ -100,13 +101,15 @@ class MainView:
     def _destroy_root_quietly(self):
         """Best-effort cleanup if startup or the main loop failed part-way."""
         root = self._root
-        if root is None:
-            return
+        if root is None or self._destroyed:
+            return  # normal path: _teardown already destroyed it
         try:
             if root.winfo_exists():
                 root.destroy()
-        except Exception:  # already destroyed (TclError) — nothing left to do
-            logger.debug("Tk root already gone during cleanup", exc_info=True)
+        except tk.TclError:
+            pass  # destroyed by other means — nothing left to do
+        except Exception:
+            logger.debug("Unexpected error destroying the Tk root during cleanup", exc_info=True)
 
     def _teardown(self):
         """Destroy the UI. Settings is disposed first so Tcl drops its references to us."""
@@ -116,6 +119,7 @@ class MainView:
         try:
             self._settings_window.dispose()
             self._root.destroy()
+            self._destroyed = True
         except Exception:
             # Never leave mainloop running with a half-torn-down UI nobody can reopen.
             logger.exception("Tk teardown failed")
