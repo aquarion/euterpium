@@ -1,5 +1,6 @@
 # tests/test_rest_api.py — REST API endpoint tests
 
+import json as _json
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -36,14 +37,42 @@ def _make_tracker(is_running=True, last_track=None):
     return tracker
 
 
+class _Client:
+    """Minimal test client over RestApp.handle(), mimicking the Flask client's shape."""
+
+    def __init__(self, app):
+        self._app = app
+
+    def _call(self, method, path, json=None, headers=None, data=None):
+        body = b"" if json is None and data is None else (data or _json.dumps(json).encode())
+        status, ctype, payload = self._app.handle(method, path, headers or {}, body)
+        return _Response(status, ctype, payload)
+
+    def get(self, path, headers=None):
+        return self._call("GET", path, headers=headers)
+
+    def post(self, path, json=None, headers=None, data=None):
+        return self._call("POST", path, json=json, headers=headers, data=data)
+
+
+class _Response:
+    def __init__(self, status_code, content_type, data):
+        self.status_code = status_code
+        self.content_type = content_type
+        self.data = data
+
+    def get_json(self):
+        return _json.loads(self.data)
+
+
+def _client_for(tracker):
+    return _Client(create_app(tracker))
+
+
 @pytest.fixture
 def client(request):
-    """Return a Flask test client.  Accepts an optional tracker via indirect."""
-    tracker = getattr(request, "param", None) or _make_tracker()
-    app = create_app(tracker)
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        yield c
+    """Return a test client.  Accepts an optional tracker via indirect."""
+    return _client_for(getattr(request, "param", None) or _make_tracker())
 
 
 # ── GET /api/status ───────────────────────────────────────────────────────────
@@ -68,10 +97,7 @@ def client_with_track():
             "_game": {"process": "game.exe", "display_name": "My Game"},
         },
     )
-    app = create_app(tracker)
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        yield c
+    return _client_for(tracker)
 
 
 def test_status_includes_last_track(client_with_track):
@@ -88,10 +114,8 @@ def test_status_includes_last_track(client_with_track):
 
 def test_status_not_running():
     tracker = _make_tracker(is_running=False)
-    app = create_app(tracker)
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        resp = c.get("/api/status")
+    c = _client_for(tracker)
+    resp = c.get("/api/status")
     assert resp.status_code == 200
     assert resp.get_json()["listening"] is False
 
@@ -118,10 +142,8 @@ def test_now_playing_no_game_in_payload():
     tracker = _make_tracker(
         last_track={"source": "smtc", "title": "Changes", "artist": "David Bowie"}
     )
-    app = create_app(tracker)
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        resp = c.get("/api/now-playing")
+    c = _client_for(tracker)
+    resp = c.get("/api/now-playing")
     assert resp.status_code == 200
     payload = resp.get_json()["payload"]
     assert payload["title"] == "Changes"
@@ -138,10 +160,8 @@ def test_fingerprint_now_triggers_force_fingerprint(client):
 
 def test_fingerprint_now_calls_tracker(client):
     tracker = _make_tracker()
-    app = create_app(tracker)
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        c.post("/api/fingerprint/now")
+    c = _client_for(tracker)
+    c.post("/api/fingerprint/now")
     tracker.force_fingerprint.assert_called_once()
 
 
@@ -230,13 +250,13 @@ def test_game_stop_returns_message(client):
     assert "message" in data
 
 
-# ── Swagger / docs ────────────────────────────────────────────────────────────
+# ── Docs ────────────────────────────────────────────────────────────
 
 
-def test_swagger_ui_available(client):
+def test_docs_page_available(client):
     resp = client.get("/api/")
     assert resp.status_code == 200
-    assert b"swagger" in resp.data.lower()
+    assert b"swagger.json" in resp.data
 
 
 def test_swagger_json_available(client):
@@ -260,10 +280,7 @@ def test_swagger_json_available(client):
 def authed_client(monkeypatch):
     """Test client with bearer auth enabled, returns (client, key)."""
     monkeypatch.setattr(config, "get_rest_api_key", lambda: _TEST_KEY)
-    app = create_app(_make_tracker())
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        yield c, _TEST_KEY
+    return _client_for(_make_tracker()), _TEST_KEY
 
 
 def test_auth_missing_header_returns_401(authed_client):
@@ -283,8 +300,8 @@ def test_auth_correct_token_grants_access(authed_client):
     assert resp.status_code == 200
 
 
-def test_auth_swagger_ui_exempt(authed_client):
-    """Swagger UI must be reachable without auth so users can discover the token."""
+def test_auth_docs_page_exempt(authed_client):
+    """Docs page must be reachable without auth so users can discover the token."""
     client, _ = authed_client
     assert client.get("/api/").status_code == 200
 
@@ -299,3 +316,71 @@ def test_auth_post_endpoint_requires_token(authed_client):
     assert client.post("/api/fingerprint/now").status_code == 401
     resp = client.post("/api/fingerprint/now", headers={"Authorization": f"Bearer {key}"})
     assert resp.status_code == 202
+
+
+# ── Validation / routing edge cases ───────────────────────────────────────────
+
+
+def test_game_start_invalid_json_returns_400(client):
+    assert client.post("/api/game/start", data=b"{not json").status_code == 400
+
+
+def test_game_start_non_object_returns_400(client):
+    assert client.post("/api/game/start", json=["game.exe"]).status_code == 400
+
+
+def test_game_start_wrong_type_returns_400(client):
+    resp = client.post("/api/game/start", json={"process": 5, "name": "Game"})
+    assert resp.status_code == 400
+    resp = client.post("/api/game/start", json={"process": "g.exe", "name": "G", "pid": "12"})
+    assert resp.status_code == 400
+    resp = client.post("/api/game/start", json={"process": "g.exe", "name": "G", "pid": True})
+    assert resp.status_code == 400
+
+
+def test_game_start_non_positive_pid_is_ignored(client):
+    resp = client.post("/api/game/start", json={"process": "g.exe", "name": "G", "pid": 0})
+    assert resp.status_code == 200
+    assert game_detector.get_running_game()["process"] == "g.exe"
+
+
+def test_unknown_path_returns_404(client):
+    assert client.get("/api/nope").status_code == 404
+    assert client.get("/elsewhere").status_code == 404
+
+
+def test_wrong_method_returns_405(client):
+    assert client.post("/api/status").status_code == 405
+    assert client.get("/api/game/stop").status_code == 405
+
+
+def test_query_string_is_ignored(client):
+    assert client.get("/api/status?x=1").status_code == 200
+
+
+# ── Real HTTP transport ───────────────────────────────────────────────────────
+
+
+def test_http_server_round_trip():
+    import urllib.request
+
+    from rest_api import _make_handler, _Server
+
+    server = _Server(("127.0.0.1", 0), _make_handler(create_app(_make_tracker())))
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status") as r:
+            assert r.status == 200
+            assert _json.loads(r.read())["listening"] is True
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/game/start",
+            data=b'{"process": "g.exe", "name": "G"}',
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req) as r:
+            assert r.status == 200
+    finally:
+        server.shutdown()
+        server.server_close()

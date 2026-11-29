@@ -56,6 +56,9 @@ class SettingsWindow:
         self._on_saved = on_saved
         self._win: tk.Toplevel | None = None
 
+    def is_open(self) -> bool:
+        return bool(self._win and self._win.winfo_exists())
+
     def show(self):
         if self._win and self._win.winfo_exists():
             self._win.lift()

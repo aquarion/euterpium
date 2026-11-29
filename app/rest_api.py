@@ -2,14 +2,21 @@
 #
 # By default, listens on http://127.0.0.1:43174/api
 # The port is configurable via [rest_api] port in euterpium.ini.
-# Swagger UI available at http://127.0.0.1:43174/api/
+# A machine-readable description is served at /api/swagger.json and a short
+# human-readable summary at /api/.
+#
+# Built on the standard library (http.server) rather than Flask/flask-restx:
+# the API is five tiny endpoints, and the web framework stack cost far more
+# memory than the endpoints needed.
 
+import hmac
+import html
+import json
 import logging
+import re
 import threading
-
-from flask import Blueprint, Flask
-from flask import request as flask_request
-from flask_restx import Api, Namespace, Resource, fields
+from collections.abc import Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config
 import game_detector
@@ -17,6 +24,61 @@ import game_detector
 logger = logging.getLogger(__name__)
 
 HOST = "127.0.0.1"
+API_PREFIX = "/api"
+MAX_BODY_BYTES = 64 * 1024
+
+# ── Request schemas ───────────────────────────────────────────────────────────
+#
+# Constraints live here, not in handler code (see AGENTS.md "Validation
+# principle"). `required` only enforces key presence, so string fields that
+# must be non-empty also carry `pattern=r"\S+"` (at least one non-whitespace
+# character). The same table drives validation and the swagger.json output.
+
+GAME_START_SCHEMA: dict[str, dict] = {
+    "process": {
+        "type": "string",
+        "required": True,
+        "pattern": r"\S+",
+        "description": "Executable filename (e.g. witcher3.exe)",
+        "example": "witcher3.exe",
+    },
+    "name": {
+        "type": "string",
+        "required": True,
+        "pattern": r"\S+",
+        "description": "Human-readable game name",
+        "example": "The Witcher 3",
+    },
+    "pid": {
+        "type": "integer",
+        "required": False,
+        "description": "Process ID for stale-entry detection (optional)",
+        "example": 1234,
+    },
+}
+
+
+def validate_payload(payload, schema: Mapping[str, Mapping]) -> list[str]:
+    """Return a list of human-readable problems with `payload` (empty if valid)."""
+    if not isinstance(payload, dict):
+        return ["payload must be a JSON object"]
+    errors = []
+    for field, spec in schema.items():
+        if field not in payload:
+            if spec.get("required"):
+                errors.append(f"'{field}' is a required property")
+            continue
+        value = payload[field]
+        kind = spec["type"]
+        if kind == "string":
+            if not isinstance(value, str):
+                errors.append(f"'{field}' must be a string")
+            elif "pattern" in spec and not re.search(spec["pattern"], value):
+                errors.append(f"'{field}' does not match pattern {spec['pattern']!r}")
+        elif kind == "integer":
+            if isinstance(value, bool) or not isinstance(value, int):
+                errors.append(f"'{field}' must be an integer")
+    return errors
 
 
 def _build_now_playing_payload(tracker) -> dict | None:
@@ -32,178 +94,247 @@ def _build_now_playing_payload(tracker) -> dict | None:
     return payload
 
 
-def create_app(tracker) -> Flask:
-    """Create and configure the Flask application with the REST API."""
-    api_key = config.get_rest_api_key()
-
-    app = Flask(__name__)
-    app.config["RESTX_MASK_SWAGGER"] = False
-
-    # ── Bearer-token auth ─────────────────────────────────────────────────────
-
-    _SWAGGER_PREFIXES = ("/api/swagger", "/api/swaggerui")
-
-    @app.before_request
-    def _check_auth():
-        if not api_key:
-            return None
-        if flask_request.path in ("/api/", "/api") or flask_request.path.startswith(
-            _SWAGGER_PREFIXES
-        ):
-            return None
-        if flask_request.headers.get("Authorization") == f"Bearer {api_key}":
-            return None
-        return {"message": "Unauthorized"}, 401
-
-    # ── Flask-RESTX setup ─────────────────────────────────────────────────────
-
-    _authorizations = {
-        "Bearer": {
-            "type": "apiKey",
-            "in": "header",
-            "name": "Authorization",
-            "description": "Enter: <b>Bearer &lt;token&gt;</b> — token is the "
-            "<code>key</code> value in <code>[rest_api]</code> in euterpium.ini",
-        }
+def _swagger_spec(auth_required: bool) -> dict:
+    """OpenAPI 2.0 description generated from the schemas above."""
+    message = {"type": "object", "properties": {"message": {"type": "string"}}}
+    spec = {
+        "swagger": "2.0",
+        "info": {
+            "title": "Euterpium API",
+            "version": "1.0",
+            "description": "Local REST interface for Euterpium music fingerprinting.",
+        },
+        "basePath": API_PREFIX,
+        "consumes": ["application/json"],
+        "produces": ["application/json"],
+        "paths": {
+            "/status": {
+                "get": {
+                    "summary": "Return current tracker status and last detected track.",
+                    "responses": {"200": {"description": "Success"}},
+                }
+            },
+            "/now-playing": {
+                "get": {
+                    "summary": "Return the payload that would be posted to the external API.",
+                    "responses": {"200": {"description": "Success"}},
+                }
+            },
+            "/fingerprint/now": {
+                "post": {
+                    "summary": "Execute an immediate fingerprint "
+                    "(like the 'Fingerprint Now' button).",
+                    "responses": {"202": {"description": "Accepted", "schema": message}},
+                }
+            },
+            "/game/start": {
+                "post": {
+                    "summary": "Notify Euterpium that a game has started. "
+                    "Begins game-audio fingerprinting.",
+                    "parameters": [
+                        {
+                            "in": "body",
+                            "name": "payload",
+                            "required": True,
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    k for k, v in GAME_START_SCHEMA.items() if v["required"]
+                                ],
+                                "properties": {
+                                    k: {
+                                        key: val
+                                        for key, val in v.items()
+                                        if key in ("type", "pattern", "description", "example")
+                                    }
+                                    for k, v in GAME_START_SCHEMA.items()
+                                },
+                            },
+                        }
+                    ],
+                    "responses": {
+                        "200": {"description": "Success", "schema": message},
+                        "400": {"description": "Input payload validation failed"},
+                    },
+                }
+            },
+            "/game/stop": {
+                "post": {
+                    "summary": "Notify Euterpium that the current game has stopped.",
+                    "responses": {"200": {"description": "Success", "schema": message}},
+                }
+            },
+        },
     }
-
-    blueprint = Blueprint("api", __name__, url_prefix="/api")
-    api = Api(
-        blueprint,
-        version="1.0",
-        title="Euterpium API",
-        description="Local REST interface for Euterpium music fingerprinting.",
-        doc="/",
-        authorizations=_authorizations,
-        security="Bearer" if api_key else None,
-    )
-
-    # ── Models ────────────────────────────────────────────────────────────────
-
-    game_input = api.model(
-        "GameStart",
-        {
-            "process": fields.String(
-                required=True,
-                pattern=r"\S+",
-                description="Executable filename (e.g. witcher3.exe)",
-                example="witcher3.exe",
-            ),
-            "name": fields.String(
-                required=True,
-                pattern=r"\S+",
-                description="Human-readable game name",
-                example="The Witcher 3",
-            ),
-            "pid": fields.Integer(
-                required=False,
-                description="Process ID for stale-entry detection (optional)",
-                example=1234,
-            ),
-        },
-    )
-
-    status_model = api.model(
-        "Status",
-        {
-            "listening": fields.Boolean(description="Whether the tracker loop is running"),
-            "last_track": fields.Raw(description="Last detected track payload, or null"),
-        },
-    )
-
-    message_model = api.model(
-        "Message",
-        {"message": fields.String(description="Informational message")},
-    )
-
-    # ── Namespaces ────────────────────────────────────────────────────────────
-
-    ns_status = Namespace("", description="Tracker status")
-    ns_fingerprint = Namespace("fingerprint", description="Fingerprinting controls")
-    ns_game = Namespace("game", description="Game lifecycle (Playnite integration)")
-
-    api.add_namespace(ns_status)
-    api.add_namespace(ns_fingerprint)
-    api.add_namespace(ns_game)
-
-    # ── /api/status ───────────────────────────────────────────────────────────
-
-    @ns_status.route("/status")
-    class Status(Resource):
-        @ns_status.marshal_with(status_model)
-        @ns_status.doc(description="Return current tracker status and last detected track.")
-        def get(self):
-            return {
-                "listening": tracker.is_running,
-                "last_track": _build_now_playing_payload(tracker),
+    if auth_required:
+        spec["securityDefinitions"] = {
+            "Bearer": {
+                "type": "apiKey",
+                "in": "header",
+                "name": "Authorization",
+                "description": "Enter: Bearer <token> — token is the key value in "
+                "[rest_api] in euterpium.ini",
             }
+        }
+        spec["security"] = [{"Bearer": []}]
+    return spec
 
-    # ── /api/now-playing ──────────────────────────────────────────────────────
 
-    now_playing_model = api.model(
-        "NowPlaying",
-        {"payload": fields.Raw(description="Payload that would be sent to the external API")},
+def _docs_page(auth_required: bool) -> str:
+    spec = _swagger_spec(auth_required)
+    rows = []
+    for path, methods in spec["paths"].items():
+        for method, op in methods.items():
+            rows.append(
+                f"<tr><td><code>{method.upper()}</code></td>"
+                f"<td><code>{html.escape(API_PREFIX + path)}</code></td>"
+                f"<td>{html.escape(op['summary'])}</td></tr>"
+            )
+    auth_note = (
+        "<p>Send <code>Authorization: Bearer &lt;token&gt;</code> — the token is the "
+        "<code>key</code> value in <code>[rest_api]</code> in euterpium.ini.</p>"
+        if auth_required
+        else ""
+    )
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'><title>Euterpium API</title></head>"
+        "<body><h1>Euterpium API</h1>"
+        "<p>Local REST interface for Euterpium music fingerprinting. "
+        f"Machine-readable spec: <a href='{API_PREFIX}/swagger.json'>swagger.json</a>.</p>"
+        f"{auth_note}<table border='1' cellpadding='6'>" + "".join(rows) + "</table></body></html>"
     )
 
-    @ns_status.route("/now-playing")
-    class NowPlaying(Resource):
-        @ns_status.marshal_with(now_playing_model)
-        @ns_status.doc(description="Return the payload that would be posted to the external API.")
-        def get(self):
-            return {"payload": _build_now_playing_payload(tracker)}
 
-    # ── /api/fingerprint/now ──────────────────────────────────────────────────
+class RestApp:
+    """Transport-independent request handling for the Euterpium REST API."""
 
-    @ns_fingerprint.route("/now")
-    class FingerprintNow(Resource):
-        @ns_fingerprint.marshal_with(message_model, code=202)
-        @ns_fingerprint.doc(
-            description="Execute an immediate fingerprint (like the 'Fingerprint Now' button)."
+    def __init__(self, tracker):
+        self.tracker = tracker
+        self.api_key = config.get_rest_api_key()
+
+    # Paths reachable without a token so users can discover how to authenticate.
+    @staticmethod
+    def _is_public(path: str) -> bool:
+        return path in (API_PREFIX, API_PREFIX + "/") or path.startswith((API_PREFIX + "/swagger",))
+
+    def _authorised(self, path: str, headers: Mapping[str, str]) -> bool:
+        if not self.api_key or self._is_public(path):
+            return True
+        supplied = headers.get("Authorization", "")
+        return hmac.compare_digest(supplied.encode(), f"Bearer {self.api_key}".encode())
+
+    def handle(self, method: str, path: str, headers: Mapping[str, str], body: bytes = b""):
+        """Return (status, content_type, body_bytes)."""
+        path = path.split("?", 1)[0]
+        if not self._authorised(path, headers):
+            return self._json(401, {"message": "Unauthorized"})
+
+        if method == "GET" and path in (API_PREFIX, API_PREFIX + "/"):
+            return 200, "text/html; charset=utf-8", _docs_page(bool(self.api_key)).encode()
+        if method == "GET" and path == f"{API_PREFIX}/swagger.json":
+            return self._json(200, _swagger_spec(bool(self.api_key)))
+
+        routes = {
+            ("GET", "/status"): self._status,
+            ("GET", "/now-playing"): self._now_playing,
+            ("POST", "/fingerprint/now"): self._fingerprint_now,
+            ("POST", "/game/start"): lambda: self._game_start(body),
+            ("POST", "/game/stop"): self._game_stop,
+        }
+        if not path.startswith(API_PREFIX + "/"):
+            return self._json(404, {"message": "Not found"})
+        route = path[len(API_PREFIX) :]
+        route_handler = routes.get((method, route))
+        if route_handler is not None:
+            return route_handler()
+        if any(r == route for _, r in routes):
+            return self._json(405, {"message": "Method not allowed"})
+        return self._json(404, {"message": "Not found"})
+
+    # ── Endpoints ─────────────────────────────────────────────────────────
+
+    def _status(self):
+        return self._json(
+            200,
+            {
+                "listening": self.tracker.is_running,
+                "last_track": _build_now_playing_payload(self.tracker),
+            },
         )
-        def post(self):
-            tracker.force_fingerprint()
-            return {"message": "Fingerprint triggered"}, 202
 
-    # ── /api/game/start ───────────────────────────────────────────────────────
+    def _now_playing(self):
+        return self._json(200, {"payload": _build_now_playing_payload(self.tracker)})
 
-    @ns_game.route("/start")
-    class GameStart(Resource):
-        @ns_game.expect(game_input, validate=True)
-        @ns_game.marshal_with(message_model, code=200)
-        @ns_game.doc(
-            description="Notify Euterpium that a game has started. Begins game-audio fingerprinting.",
-        )
-        def post(self):
-            data = api.payload
-            pid = data.get("pid")
-            if pid is not None and pid < 1:
-                pid = None
-            game_detector.set_current_game(
-                process=data["process"],
-                name=data["name"],
-                pid=pid,
+    def _fingerprint_now(self):
+        self.tracker.force_fingerprint()
+        return self._json(202, {"message": "Fingerprint triggered"})
+
+    def _game_start(self, body: bytes):
+        try:
+            data = json.loads(body or b"null")
+        except ValueError:
+            return self._json(
+                400, {"message": "Input payload validation failed", "errors": ["invalid JSON"]}
             )
-            return {"message": f"Game started: {data['name']}"}, 200
+        errors = validate_payload(data, GAME_START_SCHEMA)
+        if errors:
+            return self._json(400, {"message": "Input payload validation failed", "errors": errors})
+        pid = data.get("pid")
+        if pid is not None and pid < 1:
+            pid = None
+        game_detector.set_current_game(process=data["process"], name=data["name"], pid=pid)
+        return self._json(200, {"message": f"Game started: {data['name']}"})
 
-    # ── /api/game/stop ────────────────────────────────────────────────────────
+    def _game_stop(self):
+        game_detector.clear_current_game()
+        return self._json(200, {"message": "Game stopped"})
 
-    @ns_game.route("/stop")
-    class GameStop(Resource):
-        @ns_game.marshal_with(message_model, code=200)
-        @ns_game.doc(description="Notify Euterpium that the current game has stopped.")
-        def post(self):
-            game_detector.clear_current_game()
-            return {"message": "Game stopped"}, 200
-
-    app.register_blueprint(blueprint)
-    return app
+    @staticmethod
+    def _json(status: int, payload) -> tuple[int, str, bytes]:
+        return status, "application/json", json.dumps(payload).encode()
 
 
-def _run_server(app: Flask, port: int) -> None:
+def create_app(tracker) -> RestApp:
+    """Create the request handler for the REST API (reads the API key from config now)."""
+    return RestApp(tracker)
+
+
+def _make_handler(app: RestApp):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Euterpium"
+
+        def _dispatch(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY_BYTES:
+                status, ctype, body = RestApp._json(413, {"message": "Payload too large"})
+            else:
+                data = self.rfile.read(length) if length > 0 else b""
+                status, ctype, body = app.handle(self.command, self.path, self.headers, data)
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _dispatch
+
+        def log_message(self, fmt, *args):
+            logger.debug("REST API: " + fmt, *args)
+
+    return Handler
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+
+def _run_server(app: RestApp, port: int) -> None:
     try:
-        app.run(host=HOST, port=port, debug=False, use_reloader=False)
+        server = _Server((HOST, port), _make_handler(app))
     except OSError as e:
         logger.error("REST API failed to start on port %d: %s", port, e)
+        return
+    server.serve_forever()
 
 
 def start_server(tracker) -> threading.Thread | None:

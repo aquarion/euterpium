@@ -23,12 +23,13 @@ app/                Python application source + tests
   main.py           Entry point — wires Tracker, TrayIcon, MainWindow, REST server
   tracker.py        Detection loop (background daemon thread)
   game_detector.py  Game detection (API state > Playnite file > process scan)
-  rest_api.py       Flask-RESTX server on http://127.0.0.1:43174/api/
+  rest_api.py       stdlib http.server REST API on http://127.0.0.1:43174/api/
   api_client.py     Posts now-playing payload to external webhook
   config.py         Reads/writes euterpium.ini from platform config dir
   smtc.py           Windows SMTC detection (pywinrt, Windows-only)
   version.py        Version constants
-  ui/               TrayIcon, MainWindow, notifications
+  ui/               TrayIcon, MainWindow (Tk-free controller), MainView (lazy Tk view),
+                    settings window, notifications
   tests/            pytest test suite (one file per module)
 playnite-plugin/    C# Playnite extension (posts game start/stop to REST API)
 docs/               Developer docs
@@ -111,22 +112,30 @@ checked on every read to detect stale entries.
 ## REST API (`rest_api.py`)
 
 - Port **43174**, bound to `127.0.0.1` only (loopback).
-- Flask-RESTX, Swagger UI at `/api/`.
+- Standard library only (`http.server.ThreadingHTTPServer`) — no Flask/flask-restx.
+  `RestApp.handle(method, path, headers, body)` is the transport-independent
+  core (tests call it directly); `/api/swagger.json` is generated from the same
+  schema table that drives validation, and `/api/` is a small static summary
+  page (no Swagger UI).
 - Endpoints: `GET /api/status`, `GET /api/now-playing`,
   `POST /api/fingerprint/now`, `POST /api/game/start`, `POST /api/game/stop`.
 - `POST /api/game/start` payload: `{"process": "game.exe", "name": "My Game", "pid": 1234}`.
-  - `process` and `name` are `required=True, pattern=r'\S+'` in the model
-    (validated by schema, not by hand in the handler).
+  - `process` and `name` are `required` with `pattern=r"\S+"` in
+    `GAME_START_SCHEMA` (validated by `validate_payload`, not by hand in the
+    handler).
 - Started in `main.py` as a daemon thread just before `tray.run()`.
 
-### Dependency gotcha: jsonschema lower bound
+### Main window (`ui/window.py`, `ui/main_view.py`)
 
-`flask-restx>=1.3` with `validate=True` on `@ns.expect()` passes a
-`referencing.Registry` object to jsonschema validators using the `registry=`
-kwarg — introduced in **jsonschema 4.18.0**. flask-restx itself declares no
-minimum jsonschema version, so pip may install an older version and silently
-break validation. The explicit lower bound `jsonschema>=4.18.0` in
-`pyproject.toml` is load-bearing; do not remove it.
+- `MainWindow` holds all displayed state in a plain `WindowState` and imports no
+  tkinter. Public methods (`update_track`, `log_status`, `show`, `open_settings`, ...)
+  are thread-safe and work whether or not a UI exists.
+- The tkinter UI (`MainView`) is created lazily in its own thread on the first
+  `show()` / `open_settings()`, renders from `WindowState`, and tears itself
+  down (widgets released) once neither the window nor Settings is open.
+- Keep tkinter imports out of `ui/window.py` and anything it imports at module
+  level; `ui/main_view.py` and `ui/settings_window.py` are only imported from the UI thread.
+- History is capped at `MAX_HISTORY_LINES` in both the state and the Text widget.
 
 ---
 
@@ -202,7 +211,7 @@ one non-whitespace character) on string fields that must be non-empty. That way:
 - It appears correctly in the Swagger UI.
 - The handler code stays clean.
 
-This applies to any flask-restx model and to any similar schema-first framework.
+This applies to any request schema, e.g. `GAME_START_SCHEMA` in `rest_api.py`.
 
 ---
 

@@ -23,6 +23,9 @@ a = Analysis(
         'tkinter.ttk',
         'tkinter.messagebox',
         'tkinter.filedialog',
+        # Imported lazily (inside functions) so the tray never loads tkinter
+        'ui.main_view',
+        'ui.settings_window',
         # pywinrt WinRT machinery
         'winrt.windows.media.control',
         'winrt.windows.media',
@@ -34,7 +37,16 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        # Nothing in the app imports these; keeping them out trims the bundle.
+        # (unittest/setuptools/pkg_resources are deliberately NOT excluded:
+        # third-party packages sometimes import them lazily.)
+        'pydoc', 'doctest', 'pytest', '_pytest',
+        'matplotlib', 'scipy', 'pandas', 'IPython',
+        'PyQt5', 'PyQt6', 'PySide2', 'PySide6',
+        # The REST API no longer uses a web framework
+        'flask', 'flask_restx', 'werkzeug', 'jinja2', 'jsonschema',
+    ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
