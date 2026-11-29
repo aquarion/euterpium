@@ -16,6 +16,8 @@ import json
 import logging
 import os
 import re
+import socket
+import sys
 import threading
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -412,6 +414,17 @@ def _make_handler(app: RestApp):
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+    # http.server defaults to SO_REUSEADDR, which on Windows lets a second process bind a
+    # port that is already being listened on — it "starts" fine while another instance
+    # (e.g. the installed app) keeps receiving the traffic. Windows needs the opposite:
+    # an exclusive bind, so a taken port fails loudly. POSIX keeps SO_REUSEADDR (quick
+    # restarts), where it does not allow two listeners.
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def _serve(server: ThreadingHTTPServer) -> None:

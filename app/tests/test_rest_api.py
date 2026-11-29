@@ -614,3 +614,35 @@ def test_start_server_reports_port_in_use():
             patch.object(config, "get_rest_api_port", return_value=port),
         ):
             assert rest_api.start_server(_make_tracker()) is None
+
+
+# ── Port ownership ────────────────────────────────────────────────────────────
+
+
+def test_second_server_on_a_taken_port_fails_to_bind():
+    """A second instance must not be able to share the port with a running one."""
+    from rest_api import _make_handler, _Server
+
+    first = _Server(("127.0.0.1", 0), _make_handler(create_app(_make_tracker())))
+    try:
+        port = first.server_address[1]
+        with pytest.raises(OSError):
+            _Server(("127.0.0.1", port), _make_handler(create_app(_make_tracker())))
+    finally:
+        first.server_close()
+
+
+def test_windows_bind_is_exclusive(monkeypatch):
+    """On Windows, SO_REUSEADDR would let a second process share a listening port."""
+    import http.server
+    import socket
+
+    import rest_api
+
+    monkeypatch.setattr(rest_api.sys, "platform", "win32")
+    monkeypatch.setattr(socket, "SO_EXCLUSIVEADDRUSE", -5, raising=False)
+    monkeypatch.setattr(http.server.HTTPServer, "server_bind", lambda self: None)
+    server = object.__new__(rest_api._Server)
+    server.socket = MagicMock()
+    rest_api._Server.server_bind(server)
+    server.socket.setsockopt.assert_called_once_with(socket.SOL_SOCKET, -5, 1)
