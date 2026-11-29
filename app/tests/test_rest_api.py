@@ -632,17 +632,38 @@ def test_second_server_on_a_taken_port_fails_to_bind():
         first.server_close()
 
 
-def test_windows_bind_is_exclusive(monkeypatch):
-    """On Windows, SO_REUSEADDR would let a second process share a listening port."""
-    import http.server
+def _bind_with_mock_socket(monkeypatch, platform):
+    """Run the real TCPServer/HTTPServer bind path against a mock socket; return the mock."""
     import socket
 
     import rest_api
 
-    monkeypatch.setattr(rest_api.sys, "platform", "win32")
+    monkeypatch.setattr(rest_api.sys, "platform", platform)
     monkeypatch.setattr(socket, "SO_EXCLUSIVEADDRUSE", -5, raising=False)
-    monkeypatch.setattr(http.server.HTTPServer, "server_bind", lambda self: None)
+    monkeypatch.setattr(socket, "getfqdn", lambda host="": host)  # no DNS lookup in tests
     server = object.__new__(rest_api._Server)
+    server.server_address = ("127.0.0.1", 0)
     server.socket = MagicMock()
+    server.socket.getsockname.return_value = ("127.0.0.1", 4321)
     rest_api._Server.server_bind(server)
-    server.socket.setsockopt.assert_called_once_with(socket.SOL_SOCKET, -5, 1)
+    return server.socket
+
+
+def test_windows_bind_is_exclusive_and_does_not_set_reuseaddr(monkeypatch):
+    """Windows: SO_EXCLUSIVEADDRUSE only. SO_REUSEADDR would let a second process share the
+    port, and setting both options fails with WSAEINVAL."""
+    import socket
+
+    sock = _bind_with_mock_socket(monkeypatch, "win32")
+    options = [call.args[1] for call in sock.setsockopt.call_args_list]
+    assert options == [-5]  # SO_EXCLUSIVEADDRUSE only
+    assert socket.SO_REUSEADDR not in options
+    sock.bind.assert_called_once()
+
+
+def test_posix_bind_keeps_reuseaddr(monkeypatch):
+    import socket
+
+    sock = _bind_with_mock_socket(monkeypatch, "linux")
+    options = [call.args[1] for call in sock.setsockopt.call_args_list]
+    assert options == [socket.SO_REUSEADDR]

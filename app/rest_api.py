@@ -414,12 +414,17 @@ def _make_handler(app: RestApp):
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+
     # http.server defaults to SO_REUSEADDR, which on Windows lets a second process bind a
     # port that is already being listened on — it "starts" fine while another instance
     # (e.g. the installed app) keeps receiving the traffic. Windows needs the opposite:
     # an exclusive bind, so a taken port fails loudly. POSIX keeps SO_REUSEADDR (quick
     # restarts), where it does not allow two listeners.
-    allow_reuse_address = sys.platform != "win32"
+    # Must stay False on Windows: setting both options makes the second setsockopt fail
+    # (WSAEINVAL). A property, not a class attribute, so it is evaluated at bind time.
+    @property
+    def allow_reuse_address(self) -> bool:
+        return sys.platform != "win32"
 
     def server_bind(self):
         if sys.platform == "win32":
