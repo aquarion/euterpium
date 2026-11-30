@@ -49,7 +49,8 @@ Config is stored at `%LOCALAPPDATA%\euterpium\euterpium.ini`.
 | `app/api_client.py` | Posts to the active API profile endpoint |
 | `app/config.py` | INI config read/write with multi-profile API support |
 | `app/ui/tray.py` | System tray icon (pystray) — swaps icon when fingerprinting |
-| `app/ui/window.py` | Main tkinter window |
+| `app/ui/window.py` | Main window controller and state (no tkinter; creates the UI lazily) |
+| `app/ui/main_view.py` | Main tkinter window, built in its own UI thread on first open |
 | `app/ui/settings_window.py` | Tabbed settings dialog |
 | `app/ui/notifications.py` | Windows toast notifications (win11toast) |
 
