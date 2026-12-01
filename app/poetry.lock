@@ -329,14 +329,14 @@ files = [
 
 [[package]]
 name = "bc-detect-secrets"
-version = "1.5.52"
+version = "1.5.55"
 description = "Tool for detecting secrets in the codebase"
 optional = false
-python-versions = ">=3.8"
+python-versions = ">=3.9"
 groups = ["dev"]
 files = [
-    {file = "bc_detect_secrets-1.5.52-py3-none-any.whl", hash = "sha256:772353c949a131b7b5efd2b20473e0128af9c25ea27cdb15a3a6a6727ca73c4e"},
-    {file = "bc_detect_secrets-1.5.52.tar.gz", hash = "sha256:bb437db4b4ad81b19d52feaf8e0ebaf6ca0421ee6fefbdd9d41210bd4983e16b"},
+    {file = "bc_detect_secrets-1.5.55-py3-none-any.whl", hash = "sha256:49fde122463c6ee330d82a696d88d158a782811f18be6da5359095af4bc652b7"},
+    {file = "bc_detect_secrets-1.5.55.tar.gz", hash = "sha256:67fee7aa5d5c35767a4a81ba5dd11c68f3a0714721f588fe6d9734456b0b806d"},
 ]
 
 [package.dependencies]
@@ -366,14 +366,14 @@ ply = "*"
 
 [[package]]
 name = "bc-python-hcl2"
-version = "0.4.3"
+version = "0.4.5"
 description = "A parser for HCL2"
 optional = false
 python-versions = ">=3.8"
 groups = ["dev"]
 files = [
-    {file = "bc_python_hcl2-0.4.3-py3-none-any.whl", hash = "sha256:b0cce4cea16823f7da7fefa0f8177dfb91f51a1befe64ef59d8fe4d5ac616eec"},
-    {file = "bc_python_hcl2-0.4.3.tar.gz", hash = "sha256:fae62b2a41a675ad330d134d82576526db755f72bbd0e5a850de3d85fc24c40e"},
+    {file = "bc_python_hcl2-0.4.5-py3-none-any.whl", hash = "sha256:b5df1c92ec504f8964e7123fa79eda23f6f1a4d025ea1b964d304f162a3154cb"},
+    {file = "bc_python_hcl2-0.4.5.tar.gz", hash = "sha256:62a2cab872757c0183fd92270c5ea013820c197de889a195ab107148406c8e27"},
 ]
 
 [package.dependencies]
@@ -813,14 +813,14 @@ files = [
 
 [[package]]
 name = "checkov"
-version = "3.4.6"
+version = "3.4.11"
 description = "Infrastructure as code static analysis"
 optional = false
 python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "checkov-3.4.6-py3-none-any.whl", hash = "sha256:bbc2a90f803ec38ecfd8ed41a12388a5ec4a9ca992e925b7bddfcbc5a0530a5e"},
-    {file = "checkov-3.4.6.tar.gz", hash = "sha256:22c5a5bb41477e251f4ba19a2a7a412f472e6d86e76ecb1cdec94eea267259e1"},
+    {file = "checkov-3.4.11-py3-none-any.whl", hash = "sha256:0428beda741db4fa056731f76c1b2145a31ea518081a72d8d8af403e539a6df7"},
+    {file = "checkov-3.4.11.tar.gz", hash = "sha256:c0ffd36a53b3c9fa9e75db5d6a6ee0d7b0c23be2a1ea2cb10ea07f71732930e1"},
 ]
 
 [package.dependencies]
@@ -829,9 +829,9 @@ aiohttp = ">=3.8.0,<3.15.0"
 aiomultiprocess = ">=0.9.0,<0.10.0"
 argcomplete = ">=3.0.0,<4.0.0"
 asteval = "1.0.6"
-bc-detect-secrets = "1.5.52"
+bc-detect-secrets = "1.5.55"
 bc-jsonpath-ng = "1.6.1"
-bc-python-hcl2 = "0.4.3"
+bc-python-hcl2 = "0.4.5"
 boto3 = "1.35.49"
 cachetools = ">=5.2.0,<6.0.0"
 charset-normalizer = ">=3.1.0,<4.0.0"
@@ -839,7 +839,7 @@ click = ">=8.1.0,<9.0.0"
 cloudsplaining = ">=0.7.0,<0.8.0"
 colorama = ">=0.4.3,<0.5.0"
 configargparse = ">=1.5.3,<2.0.0"
-cyclonedx-python-lib = ">=6.0.0,<8.0.0"
+cyclonedx-python-lib = ">=8.0.0,<12.0.0"
 docker = ">=6.0.1,<8.0.0"
 dockerfile-parse = ">=2.0.0,<3.0.0"
 dpath = "2.1.3"
@@ -1111,26 +1111,27 @@ toml = ["tomli ; python_full_version <= \"3.11.0a6\""]
 
 [[package]]
 name = "cyclonedx-python-lib"
-version = "7.6.2"
+version = "11.14.0"
 description = "Python library for CycloneDX"
 optional = false
-python-versions = "<4.0,>=3.8"
+python-versions = "<4,>=3.9"
 groups = ["dev"]
 files = [
-    {file = "cyclonedx_python_lib-7.6.2-py3-none-any.whl", hash = "sha256:c42fab352cc0f7418d1b30def6751d9067ebcf0e8e4be210fc14d6e742a9edcc"},
-    {file = "cyclonedx_python_lib-7.6.2.tar.gz", hash = "sha256:31186c5725ac0cfcca433759a407b1424686cdc867b47cc86e6cf83691310903"},
+    {file = "cyclonedx_python_lib-11.14.0-py3-none-any.whl", hash = "sha256:c0ead422aba6888b749fa167e05fb08914d08eca54e68790099efd68637263f6"},
+    {file = "cyclonedx_python_lib-11.14.0.tar.gz", hash = "sha256:c8b4bf9c27c560e501b2070bb3f2513b653d65351e8516ae88fe3788efda30b9"},
 ]
 
 [package.dependencies]
 license-expression = ">=30,<31"
 packageurl-python = ">=0.11,<2"
-py-serializable = ">=1.1.0,<2.0.0"
-sortedcontainers = ">=2.4.0,<3.0.0"
+py-serializable = ">=2.1.0,<3"
+sortedcontainers = ">=2.4.0,<3"
+typing_extensions = {version = ">=4.6,<5", markers = "python_version < \"3.13\""}
 
 [package.extras]
-json-validation = ["jsonschema[format] (>=4.18,<5.0)"]
-validation = ["jsonschema[format] (>=4.18,<5.0)", "lxml (>=4,<6)"]
-xml-validation = ["lxml (>=4,<6)"]
+json-validation = ["jsonschema[format-nongpl] (>=4.25,<5)", "referencing (>=0.28.4)"]
+validation = ["jsonschema[format-nongpl] (>=4.25,<5)", "lxml (>=4,<7)", "referencing (>=0.28.4)"]
+xml-validation = ["lxml (>=4,<7)"]
 
 [[package]]
 name = "decorator"
@@ -2616,14 +2617,14 @@ test = ["psleak", "pytest", "pytest-instafail", "pytest-xdist", "pywin32 ; os_na
 
 [[package]]
 name = "py-serializable"
-version = "1.1.2"
+version = "2.2.0"
 description = "Library for serializing and deserializing Python Objects to and from JSON and XML."
 optional = false
 python-versions = "<4.0,>=3.8"
 groups = ["dev"]
 files = [
-    {file = "py_serializable-1.1.2-py3-none-any.whl", hash = "sha256:801be61b0a1ba64c3861f7c624f1de5cfbbabf8b458acc9cdda91e8f7e5effa1"},
-    {file = "py_serializable-1.1.2.tar.gz", hash = "sha256:89af30bc319047d4aa0d8708af412f6ce73835e18bacf1a080028bb9e2f42bdb"},
+    {file = "py_serializable-2.2.0-py3-none-any.whl", hash = "sha256:2cce775abc5aac12115f9ff572a145c7276d04a770090334bd4e51ed9c782415"},
+    {file = "py_serializable-2.2.0.tar.gz", hash = "sha256:8e4fa02e8de819c0488ccdb69c2d3109274adcf224c02357fd8729cb12727aab"},
 ]
 
 [package.dependencies]
