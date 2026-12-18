@@ -19,7 +19,7 @@ jobs:
   automerge:
     # PR author, not github.actor: whoever clicks "Update branch" becomes the actor.
     if: github.event.pull_request.user.login == 'dependabot[bot]'
-    uses: istic/shared-workflows/.github/workflows/auto-merge-dependabot.yml@main
+    uses: istic/shared-workflows/.github/workflows/auto-merge-dependabot.yml@v1
     permissions:
       contents: write
       pull-requests: write
