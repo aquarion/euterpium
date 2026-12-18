@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   rebase:
-    uses: istic/shared-workflows/.github/workflows/auto-rebase-dependabot.yml@main
+    uses: istic/shared-workflows/.github/workflows/auto-rebase-dependabot.yml@v1
     secrets:
       REBASE_TOKEN: ${{ secrets.REBASE_TOKEN }}
     permissions:
