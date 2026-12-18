@@ -15,7 +15,7 @@ It's loosely tied to [Stream Delta](https://github.com/aquarion/stream-delta), m
 ## Requirements
 
 - Windows 10/11
-- Python 3.10+ (managed via Poetry)
+- Python 3.12+ (managed via Poetry)
 - ACRCloud account (for game audio fingerprinting)
 
 ## Setup
