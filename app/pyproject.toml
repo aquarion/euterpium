@@ -22,7 +22,7 @@ win11toast = { version = ">=0.35", markers = "sys_platform == 'win32'" }
 windowsapps = { git = "https://github.com/aquarion/windowsapps", tag = "1.1" }
 
 [tool.poetry.group.dev.dependencies]
-pyinstaller = { version = ">=6.0", python = "<3.13" }
+pyinstaller = { version = ">=6.11", python = "<3.16" }
 ruff = ">=0.9"
 pytest = ">=8.0"
 isort = ">=5.0"

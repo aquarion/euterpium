@@ -55,9 +55,10 @@ poetry run ruff format .                           # auto-format
 
 Python floor is **3.12** (`python = ">=3.12,<4.0"` in `app/pyproject.toml`,
 ruff `target-version = "py312"`). CI (`test.yml` via the shared workflow, and
-`release.yml`) also runs 3.12. PyInstaller is a dev dep gated to `python<3.13`,
-so the release build must stay on 3.12 until that marker is lifted. Keep these
-in sync when changing the Python version.
+`release.yml`) also runs 3.12. PyInstaller is a dev dep with a `python = "<3.16"`
+marker: PyInstaller caps its supported Python, and Poetry refuses to lock if a
+dependency's range doesn't cover the project's `<4.0`. Raise the marker when
+PyInstaller adds a new Python. Keep these in sync when changing the Python version.
 
 Tests use `pytest` ≥ 8.0 and `unittest.mock` (stdlib). There is no `pytest-mock`
 dependency; all mocking uses `unittest.mock.patch` / `MagicMock` directly.
