@@ -9,7 +9,7 @@ permissions: read-all
 
 jobs:
   tests:
-    uses: istic/shared-workflows/.github/workflows/python-tests.yml@main
+    uses: istic/shared-workflows/.github/workflows/python-tests.yml@v1
     with:
       python_version: "3.12"
       working_directory: app
