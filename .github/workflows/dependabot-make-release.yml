@@ -1,5 +1,9 @@
 name: "[Dependabot] Make Release"
 
+# Weekly release via istic/shared-workflows: brings dependabot-updates up to
+# date with main, waits for the aggregate PR's checks, merges it, then starts
+# deploy-create-release-tag.yml as a fresh run on main (so it uses the
+# post-merge workflow files).
 on:
   schedule:
     - cron: "0 3 * * 1" # Monday 3am UTC
@@ -20,77 +24,23 @@ on:
           - minor
           - major
 
+# One run at a time: a manual run during the scheduled one waits for it.
+concurrency:
+  group: dependabot-make-release
+  cancel-in-progress: false
+
 permissions: {}
 
 jobs:
-  check-for-updates:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      has_updates: ${{ steps.check.outputs.has_updates }}
-      version_bump: ${{ steps.params.outputs.version_bump }}
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Resolve parameters
-        id: params
-        run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            echo "version_bump=patch" >> "$GITHUB_OUTPUT"
-          else
-            echo "version_bump=${{ inputs.version_bump }}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check if dependabot-updates is ahead of main
-        id: check
-        run: |
-          git fetch origin
-          if ! git ls-remote --exit-code origin dependabot-updates > /dev/null 2>&1; then
-            echo "dependabot-updates branch does not exist, skipping release"
-            echo "has_updates=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          AHEAD=$(git rev-list --count origin/main..origin/dependabot-updates)
-          echo "dependabot-updates is $AHEAD commits ahead of main"
-          if [ "$AHEAD" -gt 0 ]; then
-            echo "has_updates=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No new commits in dependabot-updates, skipping release"
-            echo "has_updates=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  merge-dependabot:
-    needs: check-for-updates
-    if: |
-      needs.check-for-updates.outputs.has_updates == 'true' &&
-      (github.event_name == 'schedule' || inputs.merge_dependabot == true)
-    runs-on: ubuntu-latest
+  release:
+    uses: istic/shared-workflows/.github/workflows/dependabot-release.yml@v1
     permissions:
       contents: write
       pull-requests: write
-      checks: read
-
-    steps:
-      - name: Merge dependabot-updates PR into main
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh pr ready dependabot-updates
-          gh pr checks dependabot-updates --watch --fail-fast
-          gh pr merge dependabot-updates --merge
-
-  create-release-tag:
-    needs: [check-for-updates, merge-dependabot]
-    if: |
-      !failure() && !cancelled() &&
-      (github.event_name == 'workflow_dispatch' || needs.check-for-updates.outputs.has_updates == 'true')
-    permissions:
-      contents: write
-    uses: aquarion/euterpium/.github/workflows/deploy-create-release-tag.yml@main
+      actions: write
     with:
-      version_bump: ${{ needs.check-for-updates.outputs.version_bump }}
+      version_bump: ${{ inputs.version_bump || 'patch' }}
+      merge_dependabot: ${{ github.event_name == 'schedule' || inputs.merge_dependabot }}
+      release_workflow: deploy-create-release-tag.yml
+    secrets:
+      MERGE_TOKEN: ${{ secrets.REBASE_TOKEN }} # pragma: allowlist secret
