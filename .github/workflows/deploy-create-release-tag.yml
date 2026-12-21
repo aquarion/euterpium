@@ -14,6 +14,11 @@ on:
           - major
   workflow_call:
     inputs:
+      called:
+        type: boolean
+        description: "Set automatically for every workflow_call; leave as is. Tells the tag job not to take the release-tag lock."
+        required: false
+        default: true
       version_bump:
         type: string
         description: "Version bump type"
@@ -22,6 +27,15 @@ permissions: {}
 
 jobs:
   tag:
+    # Takes the release-tag lock, so two releases (say a manual run during the
+    # Monday one) never compute the same next tag. A workflow that calls this
+    # one should hold that lock itself, and taking it twice would deadlock, so
+    # called runs get a per-run group instead. This keys off the `called` input, which
+    # only workflow_call sets, not github.event_name, which in a called
+    # workflow is the caller's event.
+    concurrency:
+      group: ${{ inputs.called && format('release-called-{0}', github.run_id) || 'release-tag' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
