@@ -1,5 +1,11 @@
 AddonId: EuterpiumExporter_a1b2c3d4-e5f6-7890-abcd-ef1234567890
 Packages:
+  - Version: 3.6.2
+    RequiredApiVersion: 6.0.0
+    ReleaseDate: 2026-12-28
+    PackageUrl: https://github.com/aquarion/euterpium/releases/download/v3.6.2/EuterpiumExporter_a1b2c3d4-e5f6-7890-abcd-ef1234567890_3_6_2.pext
+    Changelog:
+      - See https://github.com/aquarion/euterpium/releases/tag/v3.6.2
   - Version: 3.6.1
     RequiredApiVersion: 6.0.0
     ReleaseDate: 2026-12-21
